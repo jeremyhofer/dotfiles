@@ -19,17 +19,18 @@ Two consequences: **a `deny` rule at any layer wins** and no other layer
 can loosen it, and **`CLAUDE.md` is context, not enforcement** — anything that must be *obeyed* rather
 than merely known belongs in settings, a hook, or a managed rule, never in prose.
 
-## 2. Never blind-overwrite
+## 2. Change the source; never blind-overwrite
 
-**Always `jq`-merge a settings file. Never `printf >` or `cat >` over one.**
+**A session never edits `~/.claude/settings.json` or `~/.dotlocal/claude/`.** Rules deny them to the file
+tools. Change the source (§3); an apply writes them. A seat is also denied `.claude/settings.json`,
+`.claude/settings.local.json` and `.mcp.json` in its repositories: §5 says who changes those.
 
-Read `references/settings-files.md` for what a blind overwrite has destroyed.
-
-Read, transform, write; never truncate-then-write:
+**Always `jq`-merge a project settings file you may write. Never `printf >` or `cat >` over one.**
+`references/settings-files.md` has each file's source, and what that destroyed. Read, transform, write:
 
 ```bash
-tmp=$(mktemp)
-jq '.permissions.allow += ["Bash(foo:*)"]' ~/.claude/settings.json > "$tmp" && mv "$tmp" ~/.claude/settings.json
+f=.claude/settings.json; tmp=$(mktemp)
+jq '.permissions.allow += ["Bash(foo:*)"]' "$f" > "$tmp" && mv "$tmp" "$f"
 ```
 
 ## 3. `~/.claude/settings.json` is managed, but only PARTIALLY
@@ -37,11 +38,11 @@ jq '.permissions.allow += ["Bash(foo:*)"]' ~/.claude/settings.json > "$tmp" && m
 It is a chezmoi **`modify_` script** (`dot_claude/modify_settings.json.tmpl`), because **Claude Code
 writes to this file at runtime**. The script enforces the declared keys and keeps everything else.
 
-**To make a preference apply on every machine:** set it locally, then
-add the same key to the declared block of the `modify_` script and commit. A key not in
-that block is local to this machine. Keys that belong to one domain (plugins, hooks, sandbox paths,
-permission rules) go in that domain's fragment,
-`~/.dotlocal/claude/settings-declared`, a script. The `modify_` script runs it and merges it on top.
+**To make a preference apply on every machine:** add the key to the declared block of the `modify_`
+script, commit, then `chezmoi apply`. A key not in that block is local to this machine. Keys that
+belong to one domain (plugins, hooks, sandbox paths, permission rules) go in that domain's fragment,
+`~/.dotlocal/claude/settings-declared`. Edit that script in the private layer's source. The `modify_`
+script runs it and merges it on top.
 
 **Two keys should deliberately NOT be declared:**
 
@@ -70,14 +71,16 @@ model value.
 
 ## 5. Repo-level settings: shared vs local
 
-- **`.claude/settings.json`** — committed. Deliberate, project-wide, structural.
+- **`.claude/settings.json`** — committed: deliberate, project-wide, structural. In a seat's repository
+  a person changes it, and `.mcp.json`, from a terminal: give them the step.
   **A hook that runs your own tools, even one meant for a single project's sessions, goes in the
   domain's fragment** (§3), not the project's file. It limits itself in the command: Claude Code sets
   `CLAUDE_PROJECT_DIR` for every hook command. Exit 2
   from a `UserPromptSubmit` hook blocks the prompt, so end a user-layer one with `|| true` unless
   blocking is its purpose. Read `references/settings-files.md` when you wire such a hook.
-- **`.claude/settings.local.json`** — gitignored, per-machine. This is where per-session permission
-  grants accumulate. **Do not promote that accretion into the committed file.**
+- **`.claude/settings.local.json`** — gitignored, per-machine: per-session permission grants
+  accumulate there. **Do not promote that accretion into the committed file.** The private
+  layer's apply writes its declared part (`claudeLocalSettings`).
 
 Widening what a repo's settings *permit* is a change to what every future session may do there.
 Treat it as needing explicit, fresh agreement for that specific edit — not inferred from an adjacent
@@ -121,9 +124,7 @@ Work down this list before concluding anything is broken:
    those only, the session that wrote the file does not benefit, so restart before concluding the
    file is wrong. `CLAUDE.md`, its imports and the memory index load only at session start.
 
-   The `env` keys: added or changed keys apply live in an ordinary running session. Before build
-   2.1.329 it keeps a removed key until its next start; a background session keeps one until the
-   daemon restarts (§6a).
+   Added or changed `env` keys apply live in an ordinary session. For a removed key, read §6a.
 2. **Is a higher layer overriding it?** Check managed first, then a CLI flag, then project-local.
 3. **Did an apply revert it?** Only for keys named in the `declared` block.
    Change the declared value, not the deployed file.
@@ -133,17 +134,16 @@ Work down this list before concluding anything is broken:
 ## 6a. A removed Claude environment variable leaves a background session only after the daemon restarts
 
 **Rule:** when a key is removed from a settings file's `env`, the person at the machine must
-restart the Claude daemon. Then that person must launch each background session fresh. Until then,
-a background session can run on the old value. Restarting the session alone does not help.
+restart the Claude daemon. Then they launch each background session fresh. Until then, such a session
+can run on the old value. Restarting the session alone does not help.
 
 A session must not run the step itself. The stop ends every background session on the machine,
 parked or not. Hand the step to the person at the machine, to run after the apply has finished. They
-park each long-running session that can park. Then, at the machine, in a plain terminal outside any Claude
-session and not over SSH, they run `claude daemon stop --any`.
+park each session that can park. Then, in a plain terminal there, not over SSH, they run
+`claude daemon stop --any`.
 
-The settings apply prints `modify_settings.json: Claude env keys removed` on stderr for the user
-settings file only. A key removed from managed settings, or from a session's launch settings file
-(`--settings`, `canonicalLaunchSettings`), prints no line and needs the same step by hand.
+The settings apply prints `modify_settings.json: Claude env keys removed` for the user settings file
+only. A key removed from managed or launch settings prints no line and needs the same step.
 Read `references/env-removal.md` before you hand over this step (it has the fleet seat
 commands), or when an `env` change prints a line.
 
@@ -169,7 +169,7 @@ sanctioned next step.
 | a `<sandbox_violations>` block naming a host | the sandbox's network proxy | in auto mode, re-run with that host in `allowed_domains`, when the task needs it; if still refused, or outside auto mode, report |
 | `uv` fails and says that "the network was disabled" | none: `UV_OFFLINE` is set for speed, so this isn't a block | for a package the project declares, run that one command as `env -u UV_OFFLINE uv ...`, with `pypi.org` and `files.pythonhosted.org` in the call's `allowed_domains` |
 | a tool's own error that hides a refused fetch, such as npm's `ERESOLVE unable to resolve dependency tree` with a package `@undefined` | the sandbox's network proxy, not the dependency tree | read any `<sandbox_violations>` block first; then as the row above, with `registry.npmjs.org` |
-| `sed -n` on a file under a path you may not edit is denied, though it only reads | a `permissions.deny` `Edit` rule, applied to the command | the rule guards edits: read the file with the Read tool. That tool has its own rules, and a refusal from it is final |
+| `sed -n` on a file under a path you may not edit (`~/.local/bin`, say) is denied, though it only reads | a `permissions.deny` `Edit` rule, applied to the command | read files there with the Read tool. That tool has its own rules, and a refusal from it is final |
 | `Permission to use … has been denied`, or a prompt the person declined | a `permissions.deny` rule, or the person | nothing: ask, naming the rule if you can see it |
 | `PreToolUse:… hook error:` with a reason | a hook (a shell or secret guard, say) | the alternative form the reason names, when your command really is that case |
 | `The user doesn't want to proceed`, or a refusal naming the risk (`Dangerous rm operation …`) | auto mode's permission check, or the person | rewrite the command so the risk is gone (§18 of `writing-zsh-commands` for `rm`), or ask |
@@ -185,10 +185,8 @@ and, for permissions and the sandbox, needs the person's explicit yes for that c
 **And a grant names a tool, never a shell.** A `sandbox.excludedCommands` entry or an allow rule
 names one purpose-built command and its verbs (`ci-trigger *`, `<tool> status`), not `ssh *`,
 `ssh <host> *`, `bash *` or `sudo *`. When work needs more reach than an existing tool gives, the
-fix is a tested tool for that job plus a grant naming it; when a session asks for a broad grant,
-design that tool before bringing the request to the person. **A remote tool is granted through a
-local wrapper, not an ssh prefix.** The wrapper is the named command, runs unsandboxed, and
-validates its own arguments (fixed verbs, checked operands, no passthrough).
+fix is a tested tool for that job plus a grant naming it. **A remote tool is granted through a
+local wrapper, not an ssh prefix.**
 Read `references/refusals.md` when a refusal matches no row, or before you design a grant.
 
 ---

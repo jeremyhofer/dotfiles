@@ -286,6 +286,39 @@ assert_has "a decided record at the floor with no Review is refused" "[review]" 
 python3 "$lint" "$r" --review-floor 0079 --quiet >/dev/null 2>&1 && bad "a missing review exits non-zero" || ok "a missing review exits non-zero"
 r="$tmp/rv-living"; bullet "$r" 0080 Living
 assert_has "Living counts as decided" "[review]" "$(rf "$r")"
+# a status that goes on after "Accepted" is still accepted
+for st in "Accepted, D1 to D9" "Accepted; D2 is deferred" "Accepted in part"; do
+  r="$tmp/rv-qual"; rm -rf "$r"; bullet "$r" 0079 "$st"
+  assert_has "'$st' counts as decided for the review" "[review]" "$(rf "$r")"
+  assert_has "'$st' counts as decided for the tracker" "[tracking]" "$(run "$r" --floor 0079 --register "$reg")"
+done
+# the same for "Living", and a longer word that starts like it is another status
+for st in "Living, D1 to D3" "Living: D1" "Living in part"; do
+  r="$tmp/rv-qual"; rm -rf "$r"; bullet "$r" 0079 "$st"
+  assert_has "'$st' counts as decided for the review" "[review]" "$(rf "$r")"
+  assert_has "'$st' counts as decided for the tracker" "[tracking]" "$(run "$r" --floor 0079 --register "$reg")"
+  assert_has "'$st' owes the Living contract" "[living-contract]" "$(run "$r")"
+done
+r="$tmp/rv-stone"; bullet "$r" 0079 "Livingstone"
+assert_lacks "'Livingstone' owes no review" "[review]" "$(rf "$r")"
+assert_lacks "'Livingstone' owes no tracker" "[tracking]" "$(run "$r" --floor 0079 --register "$reg")"
+assert_lacks "'Livingstone' owes no Living contract" "[living-contract]" "$(run "$r")"
+assert_has "'Livingstone' is outside the vocabulary" "[status-vocabulary]" "$(run "$r")"
+for st in "Accepted: D1 to D9" "Accepted. D1"; do
+  r="$tmp/rv-punct"; rm -rf "$r"; bullet "$r" 0079 "$st"; index "$r" "| [0079](0079-a-decision.md) | A decision | Accepted |"
+  assert_lacks "an index saying Accepted agrees with '$st'" "[index-status]" "$(run "$r")"
+  index "$r" "| [0079](0079-a-decision.md) | A decision | Proposed |"
+  assert_has "an index saying Proposed still disagrees with '$st'" "[index-status]" "$(run "$r")"
+done
+# the index cell may be the one that goes on
+r="$tmp/rv-idxpunct"; bullet "$r" 0079 "Accepted"; index "$r" "| [0079](0079-a-decision.md) | A decision | Accepted: D1 |"
+assert_lacks "an index saying 'Accepted: D1' agrees with Accepted" "[index-status]" "$(run "$r")"
+r="$tmp/rv-qualidx"; bullet "$r" 0079 "Accepted, D1 to D9"; index "$r" "| [0079](0079-a-decision.md) | A decision | Accepted |"
+assert_lacks "an index saying Accepted agrees with 'Accepted, D1 to D9'" "[index-status]" "$(run "$r")"
+index "$r" "| [0079](0079-a-decision.md) | A decision | Proposed |"
+assert_has "an index saying Proposed still disagrees with it" "[index-status]" "$(run "$r")"
+r="$tmp/rv-notyet"; bullet "$r" 0079 "Proposed, to be Accepted"
+assert_lacks "a status that only mentions Accepted owes no review" "[review]" "$(rf "$r")"
 r="$tmp/rv-dim"; bullet "$r" 0079 Accepted; review "$r/0079-a-decision.md" "Fresh-eyes review, 2026-09-22:" "$C" "$K"
 out=$(rf "$r"); assert_has "ONE missing dimension is refused" "[review]" "$out"; assert_has "the missing dimension is named" "self-containment" "$out"
 r="$tmp/rv-empty"; bullet "$r" 0079 Accepted; review "$r/0079-a-decision.md" "Fresh-eyes review, 2026-09-22:" "$C" "- **self-containment** —" "$K"

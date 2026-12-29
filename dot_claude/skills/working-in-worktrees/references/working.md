@@ -50,10 +50,10 @@ not the test.
 
 **One worktree per stream of work, not one per change.** A stream is one tracked item or one thing
 asked for. Land from it as often as the work needs.
-Many short-lived worktrees for one stream each leave a removal behind, and removal is often a
-person's job (below). For a stream that never ends, see SKILL.md, "Do you need one?".
+Each extra worktree stays behind, because none is removed (SKILL.md,
+Removing it). For a stream that never ends, see SKILL.md, "Do you need one?".
 
 **Reading or comparing code is not a stream.** Review a branch with `git diff <base>...<branch>`,
 `git log -p` or `git show`, not by staging its diff onto a detached checkout. A worktree made only
-to run or compare an older commit holds no edits. It goes on the removal list (SKILL.md, Removing it,
+to run or compare an older commit holds no edits. It stays too (SKILL.md, Removing it,
 step 4).

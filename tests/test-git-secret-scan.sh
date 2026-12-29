@@ -83,6 +83,76 @@ case "$out" in *"$FAKE_AGE"*) no "the secret is redacted from the output" ;; *) 
 case "$out" in *age-secret-key*) ok "the refusal names the rule" ;; *) no "the refusal names the rule" ;; esac
 rm -rf "$r"
 
+echo "== a Healthchecks ping key is refused, whatever letters it holds =="
+# The default rules pass each of these: the first three hold a stop word, the last repeats characters.
+for key in 7bcvpnGHJ2kqRWx9fzNPs4 7bcmd5GHJ2kqRWx9fzNPs4 7bchttpGHJ2kqRWx9fzNP4 7777777bbbbbbbb4444444; do
+  for line in "HC_PING_KEY=$key" "export HC_PING_KEY=\"$key\"" "hc_ping_key: '$key'"; do
+    r=$(newrepo); try "$r" a.txt "hello" >/dev/null; b=$(commits "$r")
+    out=$(try "$r" b.conf "$line")
+    refused "a ping key is refused: $(printf %s "$line" | sed "s/$key/<$(printf %.6s "$key")...>/")" "$r" "$b"
+    case "$out" in *healthchecks-ping-key*) ok "  the refusal names the rule" ;; *) no "  the refusal names the rule" ;; esac
+    rm -rf "$r"
+  done
+done
+# Each spelling on its own, with a key that the default rules pass.
+key=7bcvpnGHJ2kqRWx9fzNPs4
+while IFS= read -r form; do
+  r=$(newrepo); try "$r" a.txt "hello" >/dev/null; b=$(commits "$r")
+  out=$(try "$r" b.conf "$(printf %s "$form" | sed "s/@/$key/")")
+  refused "a ping key is refused as: $form" "$r" "$b"
+  case "$out" in *healthchecks-ping-*) ok "  the refusal names the rule" ;; *) no "  the refusal names the rule" ;; esac
+  rm -rf "$r"
+done <<'FORMS'
+{"HC_PING_KEY": "@"}
+{\"HC_PING_KEY\": \"@\"}
+printf 'A=1\nHC_PING_KEY=@'
+HC_PING_KEY := @
+HC_PING_KEY ?= @
+: ${HC_PING_KEY:=@}
+echo ${HC_PING_KEY:-@}
+os.environ["HC_PING_KEY"] = "@"
+HC_PING_KEY: str = "@"
+"HC_PING_KEY" => "@"
+[ "$HC_PING_KEY" == "@" ]
+The key is HC_PING_KEY=@.
+os.environ.get("HC_PING_KEY", "@")
+os.getenv('HC_PING_KEY', '@')
+HC_PING_KEY: Final = "@"
+HC_PING_KEY: string = "@"
+HC_PING_KEY = b"@"
+HC_PING_KEY = ("@")
+ENV["HC_PING_KEY"] ||= "@"
+[ "${HC_PING_KEY}" != "@" ]
+echo ${HC_PING_KEY-@}
+HC_PING_KEY+=@
+HC_PING_KEY ::= @
+HC_PING_KEY=$'@'
+curl -m 10 https://hc-ping.com/@/nightly-backup
+url = "https://hc-ping.com/@"
+FORMS
+r=$(newrepo); try "$r" a.txt "hello" >/dev/null; b=$(commits "$r")
+try "$r" b.conf "HC_PING_KEY=$(printf %s "$key" | sed 's/GHJ2/-HJ_/')" >/dev/null
+refused "a ping key with - and _ in it is refused" "$r" "$b"
+rm -rf "$r"
+while IFS= read -r form; do
+  r=$(newrepo); b=$(commits "$r")
+  try "$r" a.sh "$form" >/dev/null
+  landed "no ping key, so it lands: $form" "$r" "$b"
+  rm -rf "$r"
+done <<'FORMS'
+HC_PING_KEY="${1:-}"
+HC_PING_KEY=$(cat /etc/some/long/path/ping-key)
+HC_PING_KEY=testkey
+HC_PING_KEY=testkeytestkeytestkeyte
+HC_PING_KEY = read_the_hc_ping_key_x(path)
+HC_PING_KEY=load_hc_ping_key_value.sh
+curl -H "$HC_PING_KEY" --retry-all-the-errors https://example.invalid
+The HC_PING_KEY, counterrevolutionaries said, is unset.
+curl https://hc-ping.com/01234567-89ab-4cde-8f01-23456789abcd
+curl https://hc-ping.com/<ping-key>/nightly-backup
+curl "https://hc-ping.com/$HC_PING_KEY/nightly-backup"
+FORMS
+
 echo "== a repo's own config cannot switch the default rules off =="
 r=$(newrepo); canary_config "$r"; try "$r" a.txt "hello" >/dev/null; b=$(commits "$r")
 try "$r" b.txt "k=$FAKE_AGE" >/dev/null

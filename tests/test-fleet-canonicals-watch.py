@@ -350,7 +350,7 @@ def test_without_a_hook_the_log_has_the_line_once(fleet):
 
 
 def test_a_hook_that_fails_is_tried_three_times_then_hourly_until_it_works(fleet):
-    sent = hook(fleet, 'echo try >> "$SENT"\nexit 3\n')
+    sent = hook(fleet, 'echo try >> "$SENT"\nexit 1\n')
     fleet.no_snapshot()
     outs = passes(fleet, T0, T0 + 720)
     assert len(messages(sent)) == 3 and "alert hook failed" in outs[10], outs
@@ -365,6 +365,15 @@ def test_a_hook_that_fails_is_tried_three_times_then_hourly_until_it_works(fleet
     assert len(messages(sent)) == 5 and "session snapshot" in messages(sent)[-1]
     passes(fleet, T0 + 7980, T0 + 16000)
     assert len(messages(sent)) == 5, "sent: no more for this outage"
+
+
+def test_an_alert_that_reached_no_phone_is_said_once_and_not_sent_again(fleet):
+    sent = hook(fleet, 'echo try >> "$SENT"\nexit 3\n')
+    fleet.no_snapshot()
+    outs = passes(fleet, T0, T0 + 8000)
+    assert [n for n, o in enumerate(outs) if "no phone alert went out" in o] == [10], outs
+    assert "this machine's screen" in outs[10] and "alert hook failed" not in "".join(outs), outs
+    assert len(messages(sent)) == 1
 
 
 def test_a_hook_that_hangs_is_ended_and_counts_as_a_failed_try(fleet):

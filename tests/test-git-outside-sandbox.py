@@ -74,6 +74,8 @@ OTHERS = {
         "python39-lint suite-map typo-lint us-spelling-lint writing-lint",
     "whoever asks about a repository starts it; it is the program that asks git, from a folder of its own":
         "repo-read",
+    "a person or a session starts it; its own git reads folders, refs and the worktree list, with no lazy "
+    "fetch, and whatever could start a program it asks repo-read": "worktree-removable",
     "a person or an alias starts it to change a checkout: git must read that checkout's config for that":
         "git-branch-gone",
     "wt's hooks start it, inside the change of checkout that wt is making": "wt-fetch-base",
@@ -100,7 +102,6 @@ OPEN = {
     "a person starts its `clone` and `check`, whose git reads the checkout's config; its `update` is closed, "
     "and asks git only from a private folder of its own": "fleet-repo",
     "its `log`, `ls-files` and `status` read the checkouts of the fleet and its registers": "fleet-readout register",
-    "its `status` and `ls-files` read worktrees": "worktree-removable",
     "its clean-up DELETES the worktrees that a record names, and a session can write that record: look at the "
     "folders before you start it": "seam-probe",
 }
@@ -126,7 +127,7 @@ HELD = {
         "? ? check-attr config config config diff-tree fetch ls-remote ls-remote merge-base merge-base "
         "merge-tree push remote remote remote rev-parse rev-parse rev-parse rev-parse rev-parse update-ref",
     "git-conflict-markers": "? ? cat-file diff hash-object log rev-list",
-    "git-large-files": "? cat-file diff rev-parse",
+    "git-large-files": "? cat-file diff ls-tree rev-parse rev-parse",
     "git-lockfile-lint": "? cat-file diff rev-parse rev-parse",
     "git-staged-run":
         "? ? ? ? ? ? ? ? ? ? ? apply config fast-import git git git ls-files rev-parse rev-parse rev-parse "
@@ -134,9 +135,12 @@ HELD = {
     "git-toolchain-floor": "? diff grep ls-files rev-parse show",
     "hook-doctor": "? ? ? ? config config git git hook ls-files rev-parse update-index worktree write-tree",
     "land":
-        "? ? config config merge merge merge-base merge-base rev-parse rev-parse rev-parse status "
-        "symbolic-ref update-ref",
-    "leak-guard": "cat-file config diff diff diff-tree git log ls-remote rev-list rev-parse rev-parse",
+        "? ? config config merge merge merge-base merge-base rev-parse rev-parse rev-parse "
+        "status symbolic-ref update-ref",
+    "leak-guard":
+        # "?" is read_diff's `diff --cached` or `diff-tree`, with no external diff and no textconv
+        "? cat-file cat-file cat-file cat-file cat-file config config diff git git git log ls-files "
+        "ls-remote ls-remote ls-tree rev-list rev-parse rev-parse",
     "lint-tasknames": "? diff rev-parse rev-parse rev-parse",
     "loop-time": "? archive rev-parse rev-parse rev-parse status status",
     "portability-lint": "ls-files",
@@ -148,8 +152,8 @@ HELD = {
         "status",
     # One "worktree" is no call: the command that a refusal tells a person to run.
     "repo-read":
-        "./ ? ? ? ? cat-file cat-file cat-file check-ignore config diff diff for-each-ref for-each-ref git "
-        "git init log log log log log log log ls-files ls-files ls-tree rev-list rev-list rev-parse rev-parse "
+        "./ ? ? ? ? cat-file cat-file cat-file cat-file check-ignore config diff diff for-each-ref for-each-ref git "
+        "git init log log log log log log log ls-files ls-files ls-files ls-files ls-tree rev-list rev-list rev-parse rev-parse "
         "rev-parse status symbolic-ref symbolic-ref worktree "
         "worktree",
     "sandbox-route-scan": "config",
@@ -161,16 +165,19 @@ HELD = {
     "typo-lint": "diff rev-parse rev-parse",
     "us-spelling-lint": "? config diff diff diff ls-files rev-parse rev-parse rev-parse show",
     "verify-task-io": "check-ignore ls-files rev-parse update-index",
-    "worktree-removable": "? ? git",
+    "worktree-removable": "? for-each-ref for-each-ref for-each-ref git rev-parse rev-parse rev-parse symbolic-ref worktree",
     "writing-lint": "? diff rev-parse rev-parse show",
     "wt-fetch-base":
         "+refs/heads/%s:refs/remotes/%s/%s ? ? ? config git git log ls-remote reset rev-list rev-parse "
-        "rev-parse rev-parse show-ref status",
+        "rev-parse rev-parse show-ref status symbolic-ref",
 }
 # What stays outside and is no Python file of bin, so no call of it is read here.
 ELSEWHERE = {
     "wt": "the worktree tool changes a checkout, which is its work",
-    "tests/apply-suites.py": "the nightly audit's clone is made fresh in a folder that no session is granted",
+    "tests/apply-suites.py": "the nightly audit's clone is made fresh in a folder that no session is granted, from a "
+                             "repository of the run's own that borrows the checkout's objects; the checkout itself "
+                             "is asked only `rev-parse` and `config`, both through one guarded function, and that "
+                             + ASKS,
 }
 
 

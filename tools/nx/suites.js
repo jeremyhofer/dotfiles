@@ -355,8 +355,13 @@ function parseMap(mapPath, suites, hint) {
 }
 
 // A suite whose verdict depends on something no input can name at all runs every time, with its
-// reason here.
+// reason here. `byHistory` marks one whose verdict depends on Git's history, so two commits of one tree
+// can get different answers: it is tagged HISTORY_TAG, and `apply-suites.py recheck` runs the tagged
+// suites for `land` when a pass was made on another commit.
+const HISTORY_TAG = 'judges:history';
+const byHistory = (why) => ({ why, history: true });
 const UNCACHED = {
+  'test-named-commits.py': byHistory("judges by HEAD's history and the commits this clone holds, which no input names"),
   'test-cache-deny-rename.py': "measures what this machine's kernel and bwrap do, which no input names",
   'test-fleet-repo-contain.py': "shows what this machine's bwrap or sandbox-exec lets git write, or skips in a sandbox",
   'test-mise-installed.py': "checks this machine's mise, its mise configuration and files under $HOME, which no input names",
@@ -409,13 +414,15 @@ function readMap(root, suitesOf = listSuites) {
   return { mapPath, suites, entries, tracked, slow, critical, asks };
 }
 
-// A suite's tags: `tier:slow` when declared slow, `apply:critical` when declared critical, and
-// `apply:post` when slow and not critical (the suites post-apply runs and pre-apply leaves to it).
+// A suite's tags: `tier:slow` when declared slow, `apply:critical` when declared critical,
+// `apply:post` when slow and not critical (the suites post-apply runs and pre-apply leaves to it), and
+// `judges:history` when its UNCACHED entry says `byHistory`.
 function suiteTags(suite, slow, critical) {
   const tags = [];
   if (slow.has(suite)) tags.push(SLOW_TAG);
   if (critical.has(suite)) tags.push(CRITICAL_TAG);
   if (slow.has(suite) && !critical.has(suite)) tags.push(POST_TAG);
+  if (UNCACHED[suite]?.history) tags.push(HISTORY_TAG);
   return tags;
 }
 

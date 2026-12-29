@@ -163,16 +163,27 @@ def test_without_wl_copy_tmux_is_as_before():
         s.close()
 
 
+def held(folder):
+    """The files found in FOLDER, or "no folder". A folder that cannot be listed counts as empty."""
+    if not Path(folder).is_dir():
+        return "no folder"
+    return sorted(str(f.relative_to(folder)) for f in Path(folder).rglob("*") if not f.is_dir())
+
+
 def ghostty_settings(os_name, tmp_path):
     # From a copy of this suite's own files: chezmoi reads the whole source folder before it renders, and a
     # checkout holds worktrees, whose files come and go.
     (tmp_path / "chezmoi.toml").touch()
     env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
-    p = subprocess.run(["chezmoi", "--config", str(tmp_path / "chezmoi.toml"), "--source", chezmoi_source(ROOT, __file__),
+    source = chezmoi_source(ROOT, __file__)
+    made = held(source)
+    p = subprocess.run(["chezmoi", "--config", str(tmp_path / "chezmoi.toml"), "--source", source,
                         "--override-data", '{"chezmoi":{"os":"%s"}}' % os_name, "execute-template"],
                        input=GHOSTTY.read_text(), env=env, capture_output=True, text=True, timeout=60)
-    assert p.returncode == 0 and p.stdout, "chezmoi ended with %d and printed %r: %s" % (
-        p.returncode, p.stdout, p.stderr)
+    # In a full gate, though never when this suite ran by itself, the copy lacked a declared file. So say what it held.
+    assert p.returncode == 0 and p.stdout, (
+        "chezmoi ended with %d and printed %r: %s\nthe copy before: %s\nand after: %s" % (
+            p.returncode, p.stdout, p.stderr, made, held(source)))
     return p.stdout
 
 

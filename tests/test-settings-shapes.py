@@ -258,7 +258,7 @@ def test_an_ensured_rule_still_joins_a_live_allow_that_is_no_list(rig):
 
 
 # Words that follow a dot in the script and name no key of a fragment.
-NOT_KEYS = {"claudeHooks", "miseActive", "mise_shims_dir", "sandboxGrants", "chezmoi", "os", "tool", "reason",
+NOT_KEYS = {"claudeHooks", "sourceDir", "miseActive", "mise_shims_dir", "sandboxGrants", "chezmoi", "os", "tool", "reason",
             "inSession", "value", "kind", "key", "local", "claude", "json", "sh", "dotlocal", "toml", "r", "s", "_"}
 
 

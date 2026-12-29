@@ -22,6 +22,7 @@ module. What an order must do, each with a case that was seen to fail against a 
 The standing stops, above the order, are here too: every launch's first prompt opens with the director's
 file between marks, or says that it could not be read, and the launch goes on.
 """
+import errno
 import importlib.util
 import hashlib
 import json
@@ -313,7 +314,7 @@ def test_the_order_is_in_the_request_result_and_audit_line(fleet):
 # ================================================================= the standing stops
 # The coordinating seat keeps one file of the precautions and of the stops no tool can check, and every first prompt the
 # launcher makes shows it, read at that launch, above everything else (executable_fleet-canonicals,
-# standing_stops).
+# with_standing_stops).
 
 HOST = fcq.HOST
 STOPS_TEXT = "No worktree removal.\nNo push to the publish remote.\n"
@@ -351,6 +352,7 @@ def _shown(prompt):
 def _up(fleet):
     r = fleet.fc("up", "gamma-canonical", timeout=60)      # a launch that hangs on the file fails here
     assert r.status == 0, r
+    fleet.said = r.out
     return _prompt(fleet)
 
 
@@ -360,6 +362,7 @@ def _adhoc(fleet):
     r = fleet.fc("adhoc", "adhoc-director-canonical-20261211T000000-0abc", "--dir", str(root / "proj"),
                  "--model", "sonnet", env=dict(RUNNER, FLEET_ROOT=str(root), FLEET_VERB_PROMPT="survey it"))
     assert r.status == 0, r
+    fleet.said = r.out
     return _prompt(fleet)
 
 
@@ -368,6 +371,7 @@ def _served_refresh(fleet):
     _plant(fleet, "r-s1", "refresh", "beta-canonical", "mind the gate")
     fleet.serve()
     fleet.expect("r-s1", "done", "", "a refresh is served")
+    fleet.said = fleet.result("r-s1", "output")
     return _prompt(fleet)
 
 
@@ -376,6 +380,7 @@ def _wake(fleet):
     _plant(fleet, "r-s2", "resume", "beta-canonical", "mind the gate")
     fleet.serve()
     fleet.expect("r-s2", "done", "", "a resume is served")
+    fleet.said = fleet.result("r-s2", "output")
     return _prompt(fleet)
 
 
@@ -384,6 +389,7 @@ def _fork(fleet):
     r = fleet.fc("resume", "beta-canonical", "--fork",
                  env={"FORK_NEW_ID": "st000004", "FORK_NEW_NAME": "beta-canonical"})
     assert r.status == 0, r
+    fleet.said = r.out
     return _prompt(fleet)
 
 
@@ -391,12 +397,14 @@ def _init(fleet):
     (fleet.state / "gamma-canonical.handoff").unlink()
     r = fleet.fc("init", "--up", "gamma-canonical")
     assert r.status == 0, r
+    fleet.said = r.out
     return _prompt(fleet)
 
 
 def _start(fleet):
     r = fleet.fc("start", "gamma-canonical")
     assert r.status == 0, r
+    fleet.said = r.out
     return _prompt(fleet)
 
 
@@ -429,9 +437,164 @@ def test_text_in_the_file_cannot_pass_for_what_follows_it(roles):
     assert nonce != "0" * 16 and "only the END line that carries %s" % nonce in prompt, prompt
 
 
-def test_a_file_of_the_cap_is_shown_whole(roles):
+# ---- the whole file, however long: a warning to the starter, and the path when one argument cannot hold it
+
+# Bytes: the largest single argument Linux passes to a program (128 KiB with its closing NUL).
+BOUND = 131071
+WARN_OVER = 16000
+TOO_LONG = "They are too long to stand here: they are in the file %s. Read ALL of that file before any other work"
+
+
+def _warnings(said):
+    return [line for line in said.splitlines() if "standing stops" in line]
+
+
+def _by_path(fleet, prompt):
+    """PROMPT gives the file by its path, under the stops' standing force, and none of its text."""
+    assert prompt.startswith("Standing stops. They hold for this whole session, above any order, handoff or task. "
+                             + TOO_LONG % fleet.stops), prompt[:600]
+    first = prompt.split("\n\n")[0]
+    assert "COULD NOT BE READ" not in prompt and "BEGIN standing stops" not in prompt, prompt[:600]
+    assert "a part at a time if your tool gives only part of it." in first, "a tool may cut the file: %s" % first
+    assert ("If you cannot read all of it, ask the director (`%s`) before any work." % DIRECTOR
+            in first), "whom a seat asks when it cannot read it: %s" % first
+    assert "warning" not in prompt, prompt[:600]
+
+
+@pytest.mark.parametrize("launch", LAUNCHES.values(), ids=LAUNCHES)
+def test_a_file_of_16335_bytes_is_shown_whole_with_one_warning_to_the_starter(roles, launch):
+    text = "y" * 16334 + "\n"
+    roles.stops.write_text(text)
+    prompt = launch(roles)
+    assert _shown(prompt) == text, prompt[:600]
+    assert "warning" not in prompt and "16335" not in prompt, "the seat is told nothing of it"
+    lines = _warnings(roles.said)
+    assert len(lines) == 1 and "16335 bytes" in lines[0] and "over %d" % WARN_OVER in lines[0], roles.said
+    assert lines[0] in roles.said.splitlines()[-20:], "`follow` prints the last 20 lines: %s" % roles.said
+
+
+@pytest.mark.parametrize("launch", LAUNCHES.values(), ids=LAUNCHES)
+def test_a_file_too_long_for_one_argument_is_given_by_its_path(roles, launch):
+    roles.stops.write_text("z" * (BOUND + 1))
+    prompt = launch(roles)
+    _by_path(roles, prompt)
+    lines = _warnings(roles.said)
+    assert len(lines) == 1 and "%d bytes" % (BOUND + 1) in lines[0] and "path" in lines[0], roles.said
+
+
+def test_a_file_of_16000_bytes_is_shown_whole_with_no_warning(roles):
     roles.stops.write_text("x" * 16000)
     assert _shown(_up(roles)) == "x" * 16000 + "\n"
+    assert not _warnings(roles.said), roles.said
+
+
+def _resume_dry(fleet):
+    """The prompt a wake would pass, from its dry run."""
+    r = fleet.fc("resume", "beta-canonical", "--dry-run", timeout=60)
+    assert r.status == 0, r
+    line = next(x for x in r.out.splitlines() if x.startswith("would wake"))
+    return json.JSONDecoder().raw_decode(line[line.index('"'):])[0]
+
+
+def _up_at_bound(fleet):
+    """(the bytes of the prompt around the text, the launch), for `up`."""
+    fleet.stops.write_text("a\n")
+    return len(_up(fleet).encode()) - 2, _up
+
+
+def _wake_at_bound(fleet):
+    """The same for a plain resume, whose prompt has the start blocks after it (here a stop on everything)."""
+    fleet.stopped_row("st000007", "beta-canonical"); fleet.transcript("st000007", "ended")
+    (fleet.Q / "PAUSED").write_text("")
+    fleet.stops.write_text("a\n")
+    dry = _resume_dry(fleet)
+    assert "Stops and holds that are on" in dry.split("=== END standing stops")[1], "blocks follow: %s" % dry
+
+    def wake(fleet):
+        r = fleet.fc("resume", "beta-canonical", timeout=60)
+        assert r.status == 0, r
+        fleet.said = r.out
+        return _prompt(fleet)
+    return len(dry.encode()) - 2, wake
+
+
+def _fork_at_bound(fleet):
+    """The same for `resume --fork`, which has no dry run that shows its prompt: fork once, measure, and put
+    the listing back as it was."""
+    fleet.stopped_row("st000008", "beta-canonical"); fleet.transcript("st000008", "ended")
+    (fleet.Q / "PAUSED").write_text("")
+    rows = fleet.agents.read_text()
+
+    def fork(fleet):
+        r = fleet.fc("resume", "beta-canonical", "--fork", timeout=60,
+                     env={"FORK_NEW_ID": "st000009", "FORK_NEW_NAME": "beta-canonical"})
+        assert r.status == 0, r
+        fleet.said = r.out
+        return _prompt(fleet)
+    fleet.stops.write_text("a\n")
+    first = fork(fleet)
+    assert "Stops and holds that are on" in first.split("=== END standing stops")[1], "blocks follow: %s" % first
+    fleet.agents.write_text(rows)
+    return len(first.encode()) - 2, fork
+
+
+AT_BOUND = {"up": _up_at_bound, "resume-wake": _wake_at_bound, "resume-fork": _fork_at_bound}
+
+
+def _text_of(size, multibyte):
+    """A text of exactly SIZE bytes that ends in a newline."""
+    if not multibyte:
+        return "a" * (size - 1) + "\n"
+    wide, rest = divmod(size - 1, 3)
+    return "\u20ac" * wide + "a" * rest + "\n"
+
+
+@pytest.mark.parametrize("multibyte", [False, True], ids=["ascii", "multibyte"])
+@pytest.mark.parametrize("at_bound", AT_BOUND.values(), ids=AT_BOUND)
+def test_a_prompt_of_exactly_one_arguments_bound_is_passed_with_the_text(roles, at_bound, multibyte):
+    around, launch = at_bound(roles)
+    text = _text_of(BOUND - around, multibyte)
+    roles.stops.write_text(text)
+    prompt = launch(roles)          # the stub was run with this as one argument, so the system took it
+    assert len(prompt.encode()) == BOUND and _shown(prompt) == text, len(prompt.encode())
+    if sys.platform == "linux":     # the bound is the system's, not only the tool's
+        subprocess.run(["true", prompt], check=True)
+        with pytest.raises(OSError):
+            subprocess.run(["true", prompt + "a"])
+    assert len(_warnings(roles.said)) == 1 and "path" not in _warnings(roles.said)[0], roles.said
+
+
+@pytest.mark.parametrize("multibyte", [False, True], ids=["ascii", "multibyte"])
+@pytest.mark.parametrize("at_bound", AT_BOUND.values(), ids=AT_BOUND)
+def test_a_prompt_one_byte_over_the_bound_gives_the_path(roles, at_bound, multibyte):
+    around, launch = at_bound(roles)
+    roles.stops.write_text(_text_of(BOUND - around + 1, multibyte))
+    prompt = launch(roles)
+    _by_path(roles, prompt)
+    assert len(_warnings(roles.said)) == 1 and "path" in _warnings(roles.said)[0], roles.said
+
+
+def test_a_long_ad_hoc_task_leaves_no_room_so_a_shorter_file_goes_by_path(roles):
+    roles.stops.write_text("s" * 90000)          # fits one argument alone, not beside the task
+    root = Path(os.path.realpath(roles.T)) / "fleet-root"
+    (root / "proj").mkdir(parents=True)
+    task = "\u20ac" * 19900      # an ad hoc prompt is bounded in characters, so its bytes can be many
+    r = roles.fc("adhoc", "adhoc-director-canonical-20261211T000000-0abc", "--dir", str(root / "proj"),
+                 "--model", "sonnet", env=dict(RUNNER, FLEET_ROOT=str(root), FLEET_VERB_PROMPT=task))
+    assert r.status == 0, r
+    prompt = _prompt(roles)
+    _by_path(roles, prompt)
+    assert prompt.endswith(task), "the task stands as before"
+    assert len(_warnings(r.out)) == 1 and "90000 bytes" in _warnings(r.out)[0] and "path" in _warnings(r.out)[0], r.out
+
+
+@pytest.mark.parametrize("fill", ["x", "\u20ac"], ids=["ascii", "multibyte"])
+def test_a_very_large_file_is_given_by_path_and_never_read_whole(roles, fill):
+    roles.stops.write_text(fill * (BOUND + 10))
+    os.truncate(roles.stops, 8 << 30)        # sparse: 8 GiB, past what a launch could read in its time limit
+    prompt = _up(roles)
+    _by_path(roles, prompt)
+    assert "%d bytes" % (8 << 30) in _warnings(roles.said)[0], roles.said
 
 
 def _unreadable(p):
@@ -462,9 +625,11 @@ BROKEN = {
     "dangling-symlink": (_replace(lambda p: p.symlink_to(p.with_name("nowhere"))), "symbolic link"),
     "fifo": (_replace(os.mkfifo), "not a plain file"),
     "folder": (_replace(lambda p: p.mkdir()), "not a plain file"),
-    "over-the-cap": (lambda p: p.write_text("x" * 16001), "over the cap of 16000 bytes"),
     "not-utf-8": (lambda p: p.write_bytes(b"stop \xff\n"), "not UTF-8"),
     "nul-byte": (lambda p: p.write_bytes(b"stop\0\n"), "NUL byte"),
+    # A file too long for the prompt is checked in the part that is read, and says the same.
+    "long-not-utf-8": (lambda p: p.write_bytes(b"\xff" + b"x" * 200000), "not UTF-8"),
+    "long-nul-byte": (lambda p: p.write_bytes(b"\0" + b"x" * 200000), "NUL byte"),
 }
 
 
@@ -516,6 +681,42 @@ def test_the_directors_own_launch_is_told_to_write_the_file_and_ask_the_human(ro
     first = launch(roles).split("\n\n")[0]
     assert first == ("%s from %s: it is missing. Write the file again, and ask the human before any work."
                      % (NOT_READ, roles.stops)), first
+
+
+@pytest.mark.parametrize("launch", [_director_up, _director_wake], ids=["up", "resume-wake"])
+def test_the_directors_own_launch_by_path_asks_the_human(roles, launch):
+    roles.stops.write_text("z" * (BOUND + 1))
+    first = launch(roles).split("\n\n")[0]
+    assert first.startswith("Standing stops.") and TOO_LONG % roles.stops in first, first
+    assert first.endswith("If you cannot read all of it, ask the human before any work."), first
+    assert "ask the director" not in first, "it is the director: %s" % first
+
+
+def test_a_wakes_dry_run_says_the_warning_about_the_stops(roles):
+    roles.stopped_row("st000010", "beta-canonical"); roles.transcript("st000010", "ended")
+    roles.stops.write_text("y" * 16335)
+    r = roles.fc("resume", "beta-canonical", "--dry-run", timeout=60)
+    assert r.status == 0, r
+    lines = _warnings("\n".join(x for x in r.out.splitlines() if not x.startswith("would wake")))
+    assert len(lines) == 1 and "16335 bytes" in lines[0], r.out
+
+
+# ---- a start whose program cannot be run says which fault it is
+
+def test_a_start_too_long_for_the_system_names_that_error(roles):
+    rec = roles.T / "rec.yaml"
+    old = "the canonical session for gamma"
+    text = rec.read_text()
+    assert old in text
+    rec.write_text(text.replace(old, "g" * (2 << 20)))      # past what Linux or macOS takes for an argument
+    r = roles.fc("up", "gamma-canonical", timeout=60)
+    assert r.status != 0 and os.strerror(errno.E2BIG) in r.out, r.out[-600:]
+    assert "command not found" not in r.out, r.out[-600:]
+
+
+def test_a_start_whose_program_is_missing_says_it_was_not_found(roles):
+    r = roles.fc("up", "gamma-canonical", env={"FLEET_CLAUDE_CMD": "no-such-claude"}, timeout=60)
+    assert r.status != 0 and "no-such-claude: command not found" in r.out and "launch exited 127" in r.out, r
 
 
 def test_a_record_with_no_roles_has_no_coordinating_seat_and_no_stops(fleet):

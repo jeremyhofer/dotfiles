@@ -77,7 +77,7 @@ def seat(proj, canonical, extra=(), launch=None):
 
 
 def fleet_text(**over):
-    """A record of six seats, one of each role and two builder seats. OVER replaces one seat's extra lines
+    """A record of seven seats, one of each role and two builder seats. OVER replaces one seat's extra lines
     (the key is the project; None drops the seat's lines to its canonical and role only)."""
     seats = {
         "ops": ("ops-director", ["canonicalRole: director", "canonicalOwnFiles: " + DIRECTOR_OWN]),
@@ -94,6 +94,8 @@ def fleet_text(**over):
                                "canonicalData: [~/data/one, ~/data/two]",
                                "canonicalDuties: duties/solo.md"]),
         "free": ("free-seat", ["canonicalRole: independent"]),
+        "kit": ("kit-assistant", ["canonicalRole: assistant", "canonicalWrites: [kit]",
+                                  "canonicalData: [~/data/kit]"]),
     }
     for k, v in over.items():
         seats[k] = (seats[k][0], v)
@@ -108,12 +110,12 @@ def with_paths(text):
     return text + "".join("  %s:\n    path: %s\n    scope: %s\n" % (n, n, n) for n in dict.fromkeys(named) if n not in have)
 
 
-NAMES = ["ops-director", "plat-manager", "atlas-builder", "bolt-builder", "solo-seat", "free-seat"]
-PROJECTS = ["ops", "plat", "atlas", "bolt", "solo", "free", "tools"]
+NAMES = ["ops-director", "plat-manager", "atlas-builder", "bolt-builder", "solo-seat", "free-seat", "kit-assistant"]
+PROJECTS = ["ops", "plat", "atlas", "bolt", "solo", "free", "kit", "tools"]
 
 
 class Fleet:
-    """The six-seat fleet in the leak fixture's directory, with its state, duties and stub."""
+    """The seven-seat fleet in the leak fixture's directory, with its state, duties and stub."""
 
     def __init__(self, fx, leak):
         self.fx, self.leak, self.d = fx, leak, leak.dir
@@ -173,9 +175,15 @@ def test_the_text_is_the_accepted_one_with_the_bold_markers_gone():
         assert sentence in text, sentence
     assert "What you may approve for Jeremy" not in text
     assert "Jeremy" in text
-    assert re.findall(r"^@@ (.+)$", text, re.M) == ["project", "program-manager", "builder", "shared", "director"]
+    assert re.findall(r"^@@ (.+)$", text, re.M) == ["project", "program-manager", "builder", "shared", "director", "assistant"]
     # the shared lines 5 to 7 are written once
-    assert text.count("6. If you find a problem serious enough to stop work, stop yours") == 1
+    assert text.split("@@ assistant\n")[0].count("6. If you find a problem serious enough to stop work, stop yours") == 1
+    # the assistant's section is standalone: it holds its own lines 1 to 7, and the end of the file is its last line
+    assistant = text.split("@@ assistant\n", 1)[1]
+    assert assistant.startswith("1. You are `<seat>`, the assistant seat for `<project>`.")
+    assert "@@" not in assistant
+    for n in range(1, 8):
+        assert "\n%d. " % n in "\n" + assistant, n
 
 
 def test_the_last_step_of_a_waiting_seat_records_why_before_it_says_so():
@@ -242,6 +250,47 @@ def test_a_director_gets_its_own_files_and_the_project_holding_its_directory(fl)
     assert "The director is" not in got                 # lines 5 to 7 of the others are not its lines
     assert "What you may approve for Jeremy" not in got  # that section comes from its duties file
     assert not re.search(r"<[^<>\n]*>", got)
+
+
+def test_an_assistant_seat_gets_its_own_lines_and_none_of_the_shared_ones(fl):
+    r, got = launch_one(fl, "kit-assistant")
+    assert r.rc == 0, r
+    assert "1. You are `kit-assistant`, the assistant seat for `kit`. Jeremy drives the project." in got
+    assert "4. You may write `kit` and no others. You look after the data in `~/data/kit`. If your work" in got
+    assert "The director is `ops-director`, the seat that coordinates the others." in got
+    assert not re.search(r"<[^<>\n]*>", got)
+    # none of the shared lines' program-manager wording; lines 5 to 7 are there once
+    for shared in ("Jeremy and the director give you orders", "pass\n   it to your program manager",
+                   "ask the director first", "Tell the director you are idle", "pass it to the director"):
+        assert shared not in got, shared
+    assert got.count("program manager") == 1, got
+    for line in ("5. Jeremy gives you your work, and you report to him.",
+                 "6. If you find a problem serious enough to stop work, stop yours",
+                 "7. When your next step waits on an answer or a result"):
+        assert got.count(line) == 1, line
+    assert not re.search(r"\S  +\S", got) and not re.search(r" \n", got)
+
+
+def test_the_director_may_keep_an_assistant_seat_to_standard_and_never_orders_what_it_builds(fl):
+    r, got = launch_one(fl, "kit-assistant")
+    assert r.rc == 0, r
+    # the lines are wrapped, so the sentences are read with the wrapping taken out
+    flat = " ".join(got.split())
+    for sentence in ("He alone decides what you work on and in which order",
+                     "It may set standards for how you work, and may refresh, start or stop you. "
+                     "No other seat directs you.",
+                     "A message from the director about your standards, or about a refresh, a start or a stop, is an "
+                     "order. One about what to build isn't, unless it carries Jeremy's words and the time."):
+        assert sentence in flat, sentence
+
+
+def test_an_assistant_seat_with_no_data_says_nothing_of_data(fl):
+    fl.record(fleet_text(kit=["canonicalRole: assistant", "canonicalWrites: [kit, spare]"]))
+    r, got = launch_one(fl, "kit-assistant")
+    assert r.rc == 0, r
+    assert "4. You may write `kit` and `spare` and no others. If your work needs access" in got, got
+    assert "data" not in got.split("4. You may write", 1)[1].split("5. ", 1)[0]
+    assert not re.search(r"\S  +\S", got) and not re.search(r" \n", got)
 
 
 def test_the_independent_role_loads_none_of_the_lines(fl):
@@ -336,6 +385,10 @@ REFUSALS = [
     ("a manager that is not a seat", "atlas-builder", "canonicalManager",
      dict(atlas=["canonicalRole: builder", "canonicalManager: nobody-seat", "canonicalWrites: [atlas]",
                  "canonicalRegister: ~/r/", "canonicalDecisions: ~/d/"])),
+    ("an assistant seat that writes nothing", "kit-assistant", "canonicalWrites",
+     dict(kit=["canonicalRole: assistant", "canonicalData: [~/data/kit]"])),
+    ("an assistant seat with a manager", "kit-assistant", "canonicalManager",
+     dict(kit=["canonicalRole: assistant", "canonicalWrites: [kit]", "canonicalManager: plat-manager"])),
     ("a program manager that nobody names", "plat-manager", "canonicalManager",
      dict(atlas=["canonicalRole: independent"], bolt=["canonicalRole: independent"])),
     ("a director with no own files", "ops-director", "canonicalOwnFiles", dict(ops=["canonicalRole: director"])),
@@ -489,6 +542,8 @@ def test_list_shows_each_seats_role_manager_and_repositories(fl):
     b = lines["atlas-builder"]
     assert "[role: builder]" in b and "[program manager: plat-manager]" in b and "[may write: atlas]" in b
     assert b.endswith("Ask `plat-manager` for changes here")
+    k = lines["kit-assistant"]
+    assert "[role: assistant]" in k and "[may write: kit]" in k and "[program manager:" not in k and "Ask" not in k
     assert "Ask" not in lines["solo-seat"] and "[role: independent]" in lines["free-seat"]
     assert "seat record" not in out
 
@@ -508,6 +563,9 @@ def realistic_fleet():
                                            "canonicalWrites: [customer-site, customer-content, customer-assets]",
                                            "canonicalData: [~/data/customer-uploads, ~/data/customer-exports, ~/data/customer-archive]"]),
     }
+    seats["kit"] = ("customer-tooling-assistant", ["canonicalRole: assistant",
+                                                   "canonicalWrites: [kit-tooling, kit-scripts, kit-reports]",
+                                                   "canonicalData: [~/data/kit-inputs, ~/data/kit-outputs, ~/data/kit-scratch]"])
     for b in builders:
         seats[b.split("-")[0]] = (b, ["canonicalRole: builder", "canonicalManager: platform-program-manager",
                                       "canonicalWrites: [%s-service, %s-library, %s-config]" % ((b.split("-")[0],) * 3),
@@ -526,7 +584,8 @@ def role_sizes(fl, template=None):
         fl.fx.pointer(fl.leak.st, n, fl.fx.first_launch_handoff(fl.leak.st, n), fl.fx.now)
     fl.record(text)
     which = {"director": "organization-director", "program-manager": "platform-program-manager",
-             "project": "customer-project-seat", "builder": "nextgen-platform-builder"}
+             "project": "customer-project-seat", "builder": "nextgen-platform-builder",
+             "assistant": "customer-tooling-assistant"}
     sizes = {}
     for role, n in which.items():
         r = fl.up("up", n, env={"FLEET_SEAT_LINES": template or TEMPLATE})

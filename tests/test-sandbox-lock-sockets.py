@@ -13,7 +13,7 @@ denied file was seen masked by /dev/null, and a denied path that is missing when
 seen skipped, the command running. That a link is followed first, the mask landing on its target, is
 read in the public source of sandbox-runtime 0.0.74, not tried. This suite builds the same relative
 layout in a folder of its own, listens on every socket there, and runs bwrap with masks made that way.
-The socket paths come from the lock's list. Nothing outside that folder is ever connected to: every
+The socket paths come from the lock's list, those under /run. Nothing outside that folder is ever connected to: every
 path is checked to resolve inside it first. A full pass shows that bwrap, with masks that copy 0.0.74's
 logic by hand, hides sockets made for this test. It does not read the applied settings or run the
 installed sandbox, which may differ.
@@ -46,13 +46,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 FRAGMENT = REPO / ".chezmoitemplates" / "sandbox-lock.linux"
 # The lock's folders under /run; every other line of the list under /run is a socket.
-FOLDERS = ("/run/ssh-unix-local", "/run/dbus")
+FOLDERS = ("/run/ssh-unix-local", "/run/dbus", "/run/systemd/report", "/run/systemd/resolve.hook")
 # The listed paths that are links, and what each points at.
 LINKS = {"/run/systemd/io.systemd.Shutdown": "/run/systemd/io.systemd.Login",
          "/run/systemd/machine/io.systemd.MachineImage": "/run/systemd/machine/io.systemd.Machine"}
 # Sockets beside them that stay open.
-OPEN = ("/run/systemd/report/io.systemd.Manager", "/run/systemd/report/io.systemd.Network",
-        "/run/systemd/resolve.hook/io.systemd.Network")
+OPEN = ("/run/systemd/journal/dev-log", "/run/systemd/journal/io.systemd.journal", "/run/systemd/journal/socket",
+        "/run/systemd/journal/stdout", "/run/systemd/notify")
 # Every entry of the lock's list, as its template writes it: the verdict fails when one is gone.
 EXPECTED = ("/run/user/{{ .chezmoi.uid }}", "/tmp/.X11-unix", *FOLDERS) + tuple("/run/systemd/" + n for n in (
     "io.systemd.AskPassword", "io.systemd.Credentials", "io.systemd.FactoryReset", "io.systemd.Import",
@@ -60,7 +60,8 @@ EXPECTED = ("/run/user/{{ .chezmoi.uid }}", "/tmp/.X11-unix", *FOLDERS) + tuple(
     "io.systemd.Shutdown", "io.systemd.Manager", "io.systemd.ManagedOOM", "io.systemd.Hostname",
     "resolve/io.systemd.Resolve", "resolve/io.systemd.Resolve.Monitor", "netif/io.systemd.Network",
     "userdb/io.systemd.DynamicUser", "machine/io.systemd.Machine", "machine/io.systemd.MachineImage",
-    "io.systemd.StorageProvider/block", "io.systemd.StorageProvider/fs")) + (
+    "io.systemd.StorageProvider/block", "io.systemd.StorageProvider/fs", "io.systemd.VarlinkMonitor",
+    "io.systemd.CryptEnroll", "io.systemd.Timedate", "io.systemd.PTYBroker")) + (
     "/run/polkit/agent-helper.socket", "/run/cups/cups.sock", "/run/avahi-daemon/socket", "/run/seatd.sock")
 REGISTRY = "/run/varlink/registry"
 MANAGER = "/run/systemd/io.systemd.Manager"
@@ -332,10 +333,10 @@ def failed(results):
     return [label for label, passed, _ in results if not passed]
 
 
-def test_the_list_holds_24_sockets_and_each_link_and_its_target():
+def test_the_list_holds_28_sockets_and_each_link_and_its_target():
     sockets = listed_sockets()
-    assert len(sockets) == 24 == len(set(sockets)), sockets
-    assert sorted(entries()) == sorted(EXPECTED) and len(EXPECTED) == 28
+    assert len(sockets) == 28 == len(set(sockets)), sockets
+    assert sorted(entries()) == sorted(EXPECTED) and len(EXPECTED) == 34
     assert set(LINKS) | set(LINKS.values()) <= set(sockets)
     assert not set(OPEN) & set(sockets)
 
@@ -361,8 +362,8 @@ def test_the_masks_follow_a_link_and_skip_a_missing_path():
     with tree(sockets) as (root, _):
         args = masks([root + p for p in [*sockets, MISSING]])
         dests = args[2::3]
-        assert args[0::3] == ["--ro-bind"] * 24 and args[1::3] == ["/dev/null"] * 24
-        assert len(set(dests)) == 22 and not set(dests) & {root + p for p in [*LINKS, MISSING]}
+        assert args[0::3] == ["--ro-bind"] * 28 and args[1::3] == ["/dev/null"] * 28
+        assert len(set(dests)) == 26 and not set(dests) & {root + p for p in [*LINKS, MISSING]}
         links = registry_links(sockets)
         assert all(os.path.realpath(root + p).startswith(root + "/") for p in [*sockets, *links, *OPEN])
         texts = {os.path.basename(p): os.readlink(root + p) for p in links}

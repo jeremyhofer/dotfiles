@@ -35,6 +35,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
       session unseen; a fork leaves it listed and says it may be running. A fork shows the
       seat's unseen answers (asks) and its open disputed questions in its start text but
       never marks an answer shown; the next start does.
+      A seat with `canonicalMcpConfig` in the fleet record is never woken in place, since a
+      wake passes no --mcp-config: the wake is refused, a dry run too, and the line names `up`,
+      or `refresh` where the sessions list still shows the seat. --fork passes the file.
       FLEET_RESUME_WAIT (seconds) overrides how long either path waits for the result.
 
   list              every canonical the fleet record declares, with what it owns and where it
@@ -115,7 +118,34 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     worktree.bgIsolation by every start, `refresh` and `resume --fork`, over
                     the launch file's own value; another value, or a record that can't be read,
                     refuses the start, and `access` with it. A YAML null reads as not set. `access` does not
-                    print it; a dry run of a start does, under its `would start` line. A dry run of
+                    print it; a dry run of a start does, under its `would start` line.
+                    A seat's `canonicalMcpConfig` names an MCP server file, which the same three
+                    pass as `--mcp-config <path>` right before --settings. It is a path under
+                    /usr/local/lib/, or claude/seats/<name>.json under the seat-settings root. A start
+                    is refused, before anything is stopped or started, when the file is missing or not
+                    a regular file, can't be read, is not valid JSON or has no `mcpServers` object
+                    (none of its content is printed), and when the record can't be read or holds
+                    another value. A file under /usr/local/lib/ is refused too when it or a folder
+                    above it is not root's, can be written by group or others, or is a symbolic link.
+                    A file under the seat-settings root is refused when it, or a folder above it below
+                    that root, is a symbolic link; its owner and mode are not looked at. The file is
+                    looked at again right before `claude` starts. A dry run in a sandbox says it can't
+                    check the owner of root's file there. A server in the file that runs a `command` (no
+                    `type` other than stdio, with a `url` or not) has no program when that full path names no
+                    file that can run, or when the file starts with `#!` and a full path that names
+                    none (for `/usr/bin/env NAME`, only env is checked). The line names the server,
+                    the `command` and the interpreter at fault, nothing else of either file.
+                    `refresh` refuses it before it stops a running session, a dry run included, and
+                    names the two ways on: repair the install, or `down`, a wait until `status` no
+                    longer shows the seat running, and then `up`, each command with the refused
+                    call's `--force` or `--stub`. The refusal also names each server that was not
+                    checked. `up`,
+                    `init --up`, `resume-at`, `resume --fork` and a `refresh` of a seat that isn't
+                    running say so in one line and start the seat all the same. A `command` that
+                    holds `${`, that can't be read, or whose look or whose interpreter's look is not
+                    allowed is not checked: `refresh` and each start say so in one line and go on.
+                    The first start with the key is
+                    an `up`. A dry run of
                     `up` or `start`, not of `refresh`, ends with `would start <n>`, and one that
                     would start nothing ends with `started 0`. A canonical autostarts
                     unless its `canonicalAutostart` in the fleet record, or else the config's
@@ -212,8 +242,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     Where the folder exists, it checks the handoff, stops the session, and only then
                     updates the checkout, just before the launch, with no second check. So the update
                     can bring in handoff text that nobody checked, where that checkout holds the handoffs. For a seat that
-                    is running, `down` and then `up` checks after the update. For a seat that is not,
-                    `up` does.
+                    is running, `down`, a wait until `status` no longer shows it running, and then `up`
+                    checks after the update. For a seat that is not, `up` does.
 
   THE TWO ESCAPE HATCHES ARE OPPOSITES. Give at most one, and pick by asking which is wrong:
     --stub [reason]   the HANDOFF is wrong -- nothing was written for this sitting. REPLACES
@@ -387,7 +417,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     now. While a stop on
                     everything is on, or the record of stops cannot be read, it starts no seat,
                     says so with the stop and the seats, by the alert hook too where the machine
-                    has one (~/.config/dotfiles/alert), and exits 1. It does not start them when
+                    has one (~/.config/dotfiles/alert), and exits 1. Where that hook exits 3, the
+                    log says that no phone alert went out. It does not start them when
                     the stop ends: `status` names them until they run. Where the fleet record cannot
                     be read, or this machine's name cannot be told, it says that it cannot tell
                     which seats wait, and names none.
@@ -679,7 +710,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     hook (~/.config/dotfiles/alert), else to the runner's log. The hook gets 30 s. A
                     run that fails or does not finish is tried again at the next pass, three tries in
                     all, then once an hour until one works; one that did not finish may have sent, so
-                    an outage may alert twice. A usable snapshot ends the outage. Two passes more than
+                    an outage may alert twice. A hook that exits 3 sent no phone alert and tried the
+                    notice on this machine's screen: the log says so, and it is not tried again
+                    for that outage. A usable snapshot ends the outage. Two passes more than
                     5 minutes apart (with --loop, more than the interval and 5 minutes) do not add up,
                     so a machine whose passes are that far apart reports nothing.
                     It refuses a request that is stale (10 min),
@@ -711,7 +744,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
   five_hour_resets_at and seven_day_resets_at (epoch seconds), written from the status line by a
   recorder the domain installs, if it has one. Nothing here writes it.
 
-seat text: a seat with role lines (any role but independent) or a canonicalDuties file, in a record
+seat text: a seat with role lines (any role but independent: director, program-manager, project,
+builder or assistant) or a canonicalDuties file, in a record
 where any seat has a role, gets ONE file in claude's --append-system-prompt-file: its role's lines
 filled in from the fleet record, then its duties file (see the seat-lines text, below). A seat's own
 text goes in that duties file, ten lines at most; longer standing context belongs in the repository's
@@ -805,8 +839,8 @@ environment:
                           /proc/self/mounts:/etc/fstab)
   FLEET_USER_SETTINGS     the shared user settings `access` reads (default ~/.claude/settings.json)
   FLEET_SEAT_LINES        the text of the role lines (default ~/.local/share/fleet-canonicals/seat-lines.md)
-  FLEET_SEAT_SETTINGS_ROOT  root that each canonicalLaunchSettings and canonicalDuties path is relative
-                          to (default ~/.dotlocal)
+  FLEET_SEAT_SETTINGS_ROOT  root that each canonicalLaunchSettings, canonicalDuties and relative
+                          canonicalMcpConfig path is relative to (default ~/.dotlocal)
   FLEET_STATE             handoff pointers, staging (handoff-staging/), stub handoffs and
                           per-session temp-root records (<name>.tmproot)
                           (default $XDG_STATE_HOME/fleet-canonicals, else ~/.local/state/...)

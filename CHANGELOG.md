@@ -30,6 +30,300 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-28 (the nightly run tests the commit last applied, never what landed since; it needs git 2.45)
+
+This is for a machine that runs `apply-suites.py nightly`, by the Linux timer or the LaunchAgent.
+
+- The run has no sandbox. It took whatever `main` held, so landed code ran on the machine before any
+  apply. It now takes only the commit of the last whole apply there. An apply that broke off since then
+  leaves that older commit as the one tested.
+- **Still open:** the run uses your uv cache, which a sandboxed session can write. A package planted
+  there would run.
+- `land.branch` in the checkout counts only as a plain branch name. White space around it is refused. So is
+  an ending like `-g1a2b3c4`, which git can read as a commit's short id. Any other value counts as `main`, and
+  the result says that it was refused. A `land.branch` set only in your global git configuration is not
+  read by this run.
+- **Check `git --version` on such a machine.** Below 2.45 the run fails, says so in its alert and tests
+  nothing. An older git ignores a setting that it doesn't know, without a word. Git 2.32 added the one that
+  leaves the user's git configuration out. Git 2.45.0 added the one that refuses a lazy fetch, without which
+  a config in the checkout could start a program in the run.
+- The apply ledger holds that commit. A `start` and a `deployed` line can now have an eighth column, the
+  commit's full id. A `start` can have a ninth, the chezmoi process of its apply, so that two applies at
+  once don't mix. Older lines stay readable. The new `apply-status applied <checkout>` prints the id.
+- The id is recorded only where the files on disk are the commit's. The new `repo-read holds <checkout> <id>`
+  hashes them and trusts neither git's index nor a file time. A submodule, or a file that git converts at
+  checkout, counts as different. A source with one of these never gets an id.
+- A run with no such commit fails, alerts with the reason and tests nothing.
+- **When to apply again:** when that alert says that the last apply recorded no full id, had uncommitted
+  changes, or could not name its commit. `apply-status applied <checkout>` says it too. Commit or undo what differs,
+  then run the whole `chezmoi apply` and leave the checkout alone while it runs. An apply of named files
+  doesn't count. If nothing went wrong, the apply that installs this is enough: its hooks run from the
+  checkout and already record the id.
+- Every session's file tools (Edit, Write) are denied `~/.local/state/dotfiles`, the ledger's folder. A
+  sandboxed command could not write there before either. Read the ledger with `apply-status`.
+- `nightly-audit.last`, `nightly-audit.suites` and the alert name the commit tested by its first 12 digits,
+  and the number of commits that `main` is ahead of it. `nightly-audit.last` ends with the full id.
+- `nightly-audit.suites` reads `none` from the start of a run until its suites end. A night that tested
+  nothing no longer leaves the `pass` of an earlier one. A script that reads the file has to know the word.
+- The clone holds that commit and its ancestors only, and shares no object file with the checkout. A
+  plain local clone hard-links those files, so a test that wrote in the clone could corrupt the
+  checkout's history. The clone takes its own disk space.
+- The commands that make the clone read no global or system git configuration. A filter or a hook that
+  one of them declares does not run.
+
+## 2026-12-28 (an apply installs no third-party archive that differs from its pin; ACTION if your layer has a `.chezmoiexternal` file)
+
+- **ACTION, only for a private layer with a `.chezmoiexternal` file of its own.** Give each entry a fixed
+  version and a `checksum.sha256`. Until then, that layer's apply installs whatever stands in
+  `~/.cache/chezmoi/overlay/external`, which every session could write before this apply. With the sum,
+  the layer's next apply refuses a changed archive there.
+- An apply installs oh-my-zsh, nx-completion, tmux's plugin manager and a skill from `~/.cache/chezmoi`.
+  Sessions could write that folder, and none of the four had a checksum. Three of them followed a branch.
+  Now each is pinned to one version and its SHA-256 in `.chezmoidata.yaml`. The first apply downloads the three
+  again, so it must reach `github.com` and `codeload.github.com`.
+- **Compare before that apply, from a terminal.** This downloads the pinned archives into a new folder, changes
+  nothing in your home, and lists each file that differs from its pin:
+
+  ```sh
+  chezmoi status --cache "$(mktemp -d)" ~/.oh-my-zsh ~/.oh-my-zsh/custom/plugins/nx-completion \
+    ~/.tmux/plugins/tpm ~/.claude/skills/avoid-ai-writing
+  ```
+
+  - ` M`: chezmoi itself installed the file, from another version or from a changed archive. The apply
+    replaces it with no message, so look at it before. Where the version moved, each file that differs
+    between the two versions has such a line.
+  - `MM`: something changed the file after chezmoi wrote it. The apply asks "has changed since chezmoi last
+    wrote it". With "skip", the changed file stays and the apply exits 0. With no terminal, the apply exits 1
+    and the file stays.
+- **If an apply stops with "SHA256 mismatch"**, or with `file exists` or `permission denied` and a path in
+  `~/.cache/chezmoi`, no target was changed. Something may have changed chezmoi's cache, so report it first.
+  Then run `mv ~/.cache/chezmoi ~/.cache/chezmoi-refused-$(date +%s)` from a terminal, and the same apply
+  again. If the mismatch comes back, never change the pin's sum: `docs/reference/private-layer.md`,
+  "Third-party archives", says what to do.
+- **`--exclude=externals` never got past a failed download.** Skill `dotfiles-update` and an entry below said
+  that it did. Both are corrected.
+- The three that followed a branch are no longer fetched again each week. Each apply prints a line for each
+  pin that is behind, or "not checked" where GitHub doesn't answer (`run_after_check-external-pins.sh`). A
+  commit counts as behind when one is out that is 30 days or more newer.
+  `python3 setup/external-pins bump <name>` moves a pin.
+- Every session is denied writes into `~/.cache/chezmoi`, by a command or a file tool. `chezmoi diff` and
+  `status` still work there. After a pin moved they need `--cache "$TMPDIR/chezmoi-cache"` until the next apply.
+
+## 2026-12-28 (a commit's checks run again when what is staged changes, `git-staged-run`)
+
+- **The checks may run twice.** When what is staged changes while a commit's gate runs, the gate runs
+  once more on the new staged state. The change may be the gate's own fix or another session's
+  `git add`. Before, such a change went into the commit unjudged.
+- The terminal names each file that changed, and says that it is now part of the commit. The commit is
+  refused if the second run fails, or if what is staged changes again during it. The message says which.
+- **Run again on its own result, a gate must change nothing.** Check each gate of yours that stages a
+  fix. A formatter that leaves a formatted file alone is not affected. A gate that stages something new
+  on every run, such as a timestamp, is now refused each time.
+- **A less plain case: a gate that reads the staged diff, or that a file was moved.** Both are still
+  there in the second run, so it can repeat its fix on text that is already fixed, and get it wrong. It
+  has to look at the file's present text first.
+- Only that gate runs again. A hook that ran before it, such as a secret scan, does not judge what was
+  staged meanwhile. `git-staged-run --help` lists what else the tool cannot see.
+- A path added to the index, or dropped from it, is still refused at once.
+- **A change that was undone is kept in the copy**, even when it is the same text as your own edit.
+  The message names its file. The exception is a file that another session writes while the
+  change is read. It can be missing from the names and the printed commands. Read
+  `rewrite.patch` whole.
+- A gate that writes the same text on every run, into a file with that text unstaged, leaves a copy
+  and a message each time. Delete old copies when you have looked:
+  `git for-each-ref refs/git-staged-run`.
+- The copy is removed only when every edit is known to be back. Where an edit is not known to be
+  back, the copy stays, the message names it with its commands, and the exit is not 0. A git call
+  that fails or is cut off is not by itself such a case. Another call may still put every edit back.
+- A signal (HUP, INT, TERM) from the first copy to the last check now refuses the commit, after the
+  edits are put back. A Ctrl-C or a timeout's SIGTERM no longer cuts off the git calls that set the
+  edits aside and put them back. SIGKILL cannot be caught, and SIGQUIT is not:
+  `git-staged-run --help`, under A KILLED RUN, says how to find the copy and put it back.
+
+## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
+
+- A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its
+  start. The file tools (Edit, Write) could, and one changed file there runs code outside the sandbox. The
+  base's `permissions.deny` now has rules for these, on Linux and macOS. **The list is not complete.**
+  - the shell: `~/.zshenv`, `~/.zprofile`, `~/.zshrc`, `~/.oh-my-zsh`, `~/.local/state/oh-my-zsh`;
+  - git and ssh: `~/.gitconfig`, `~/.ssh/config`, `~/.local/share/git-secret-scan`;
+  - the private layer's part: `~/.dotlocal/zshenv`, `zprofile`, `zshrc`, `gitconfig`, `ssh/config`,
+    `claude` and `hooks`, all in `~/.dotlocal`;
+  - Claude Code: `shell-snapshots`, `session-env`, `rm-guard`, `hooks`, `plugins` and
+    `statusline-command.sh`, all in `~/.claude`, with `~/.claude.json`, `~/.claude/.config.json` and
+    `~/.local/share/claude/versions`;
+  - programs and their settings: `~/.local/bin`, `~/.local/libexec`, `~/.local/share/mise`,
+    `~/.local/share/uv-tools`, `~/.local/share/pipx`, `~/.local/share/fnm`,
+    `~/.config/mise`, `~/.config/chezmoi`;
+  - what starts at a login or on a timer: `~/.config/systemd/user`, `~/Library/LaunchAgents`, and in
+    `~/.config`, `autostart`, `environment.d`, `sway` and `i3`.
+- **Still open to the file tools:** `~/.claude/skills` and `~/.claude/agents`. So are a repository's three
+  start files (below) in a subfolder of it, and every session that is no seat.
+  `docs/reference/sandbox-grants.md`, "What stays open", has the rest.
+- A seat may start inside a repository that another seat may write. It is now denied that repository's
+  `.git/hooks` and `.git/config` too. So a sandboxed command there can't change its Git config.
+- `fleet-canonicals` denies each seat's file tools `.claude/settings.json`, `.claude/settings.local.json`
+  and `.mcp.json`, also where the file does not exist yet. The rules cover each repository the seat writes
+  or starts in. A record in which no seat declares `canonicalWrites` or `canonicalData` adds none. A seat
+  gets them at its next start.
+- **What differs in a session:** it changes the source, and an apply writes the file. A person changes a
+  repository's own `.claude/settings.json` or `.mcp.json` from a terminal. A sandboxed merge or checkout
+  that has to replace one of the three files fails, so do that one from a terminal too.
+- **Read these files with the Read tool.** A rule can refuse a command that only reads, such as `sed -n` on
+  a file in `~/.local/bin`.
+- A private layer has nothing to change for the rules to work. If its own texts tell a session to edit one
+  of these files, correct them. `docs/reference/sandbox-grants.md`, "Files that start outside the sandbox",
+  says who changes each.
+
+## 2026-12-27 (`recording-what-you-learn` places a learning by a new procedure; nothing to do)
+
+Nothing to do. In skill `recording-what-you-learn`, a list replaces the table of where each kind of
+learning goes. It first asks whether a rule the session had loaded already covers the learning. If none
+does, the reader takes the first step that fits: the docs, a tool, a skill, a repository's context
+file or the user's `CLAUDE.md`. A reader whose tool step is not built in that sitting also
+takes the first of the last three steps that fits.
+
+## 2026-12-27 (a new seat role `assistant`; use it only once this base is applied)
+
+`canonicalRole` takes a new value, `assistant`: a seat whose owner drives its project.
+
+- A record may use the role only once this base is applied. An older launcher refuses an unknown role, so
+  the seat does not start.
+- The owner alone orders such a seat's work. The director may set its standards, and may refresh, start or
+  stop it, but never orders what it builds.
+- `seat-lines.md` has a new `@@ assistant` section, with its own lines 1 to 7. The shared lines are not added.
+- `fleet-canonicals` fills it from `canonicalWrites`, `canonicalData` and the one director. A launch of an
+  assistant seat with no `canonicalWrites`, or with a `canonicalManager`, is refused.
+- An assistant seat takes no default `canonicalManager` from `canonicalDefaults`. `fleet-decl --check`
+  reports `[canonicalManager-role]` for one that its own entry declares.
+- An existing record is unchanged: no seat of it has the new role, and `independent` still loads no lines.
+
+## 2026-12-27 (the brightness keys run `brightnessctl`; ACTION before the apply)
+
+**ACTION:** the sway and i3 brightness keys now run `brightnessctl` in place of `light`.
+
+1. Install `brightnessctl` before the apply. Without it, the keys do nothing.
+2. Reload the window manager after the apply.
+3. Then `light` may be removed.
+
+## 2026-12-27 (`handing-over-work` reads a domain fragment; nothing to do)
+
+Nothing to do. Skill `handing-over-work` now leaves out of the human's steps what is always so on their
+machines. A private layer may name those things in `~/.dotlocal/skills/handing-over-work.md`.
+
+## 2026-12-27 (`land` can recheck at the merge when its pass was made on another commit)
+
+- `land` records a pass by the tree alone. A reworded or rebased commit with the same tree keeps it,
+  though a check that reads history can then answer otherwise. A new Git setting, `land.recheck`,
+  names a command for such checks. The shell runs it as it runs `land.gate`, but `land` doesn't wait
+  for the timing slot first. `land merge` runs it when no pass of the tree was made on the commit
+  that lands, or the pass names none. A failure lands nothing.
+- `land status` says when it would run. `land check` now records the commit that HEAD was when the
+  gate started. When HEAD moved meanwhile, the pass names no commit, so the recheck runs for it.
+  Without the setting, `land` otherwise behaves as before.
+- This repository's command is `python3 tests/apply-suites.py recheck`: the changelog check, then
+  the suites whose verdict depends on Git's history, uncached. To use it, set it once in the base's
+  clone, from a terminal:
+  `git -C ~/.local/share/chezmoi config land.recheck 'python3 tests/apply-suites.py recheck'`.
+  Set it after the apply that brings the new `land`.
+- A branch cut before this change has no `recheck` command, so the recheck fails there. A new
+  `land check` on its HEAD is enough. It needs no rebase.
+
+## 2026-12-27 (a first install merges a settings fragment that asks the fleet record; ACTION if your fragment calls `fleet-decl`)
+
+- **A first install left the private layer's Claude settings out, its denies too, where the fragment asks
+  `fleet-decl` for a fact of the fleet record.** The settings are written before `~/.local/bin` and before
+  the record, so the fragment got no answer. The apply said so and did not exit 0. A layer named later,
+  on an applied base, met the same where it had no record yet. A machine whose layer is applied did not.
+- The step before the base's files now also writes the layer's `~/Devel/mani.yaml`, only where none
+  exists. While no `fleet-decl` is installed, the merge gives the fragment the source's own one, in
+  `$FLEET_DECL_CMD`. An installed one wins over it, also where `~/.local/bin` is not on `PATH` yet.
+- ACTION, only where your layer's settings fragment calls `fleet-decl`: call it as
+  `"${FLEET_DECL_CMD:-fleet-decl}"`. A plain `fleet-decl` still fails a first install. `fleet-decl` needs
+  mikefarah's `yq`, so install that before a first apply.
+- "Going back" in the catch-up section below names the 7 files that chezmoi asks about, and the command
+  that answers for them alone. The three apply commands were rehearsed on Linux, in a scratch home with a
+  made-up layer.
+- `tests/test-scratch-apply.py --by-hand` on macOS no longer fails when macOS starts or ends an agent of
+  its own, `com.apple.*`, during the run.
+
+## 2026-12-27 (overlay-doctor makes four checks on every private layer; ACTION: your layer needs new files)
+
+`sh setup/overlay-doctor` now fails a layer whose guards are empty. The four checks are `leak-patterns`,
+`settings-merge`, `login-files` and `sending-and-running`. What each one reads:
+`docs/reference/private-layer.md`, "The checks every layer gets". An apply changes nothing for you.
+
+ACTION, in a layer that exists already. The stubs are in `overlay-skeleton/`, with `.example` at the end:
+
+1. Give `dot_dotlocal/git-leak-markers` and `dot_dotlocal/git-leak-sensitive` a pattern each, on one line. With
+   only one of the two, `leak-guard` refuses every commit in a strict repository.
+2. Add `LEAK-EXAMPLES` at the layer's root. It holds made-up lines that your patterns must catch, and some that
+   they must let pass. Each of the two patterns must catch one.
+3. Run the doctor. For each `login files` and `sending and running elsewhere` line, add the entries that it
+   names to `dot_dotlocal/claude/settings-declared`. The lists to copy are `setup/login-places` and
+   `setup/outside-denies`. A mail or calendar rule with a `*` needs exact names too: one for each account's
+   server. The plain server's name is always needed. Write a path in a `Read(...)` rule with `~/` or `//`. The layer must
+   declare `"enabled": true` under `sandbox`.
+4. If your fleet record declares the layer's own repository `leakPolicy: strict`, change that to `internal` or
+   `private`.
+5. To leave a check out on purpose, add `CHECKS-LEFT-OUT` at the layer's root. Write the check, a tab and the
+   reason. One login place or one rule: `login-files ~/.npmrc`, a tab, the reason.
+6. Name `LEAK-EXAMPLES` and `CHECKS-LEFT-OUT` in the layer's `.chezmoiignore`, so that they don't deploy.
+
+**An `allowRead` entry that can reach a login place, or a folder above one, is red.** Name the folders that a
+command needs instead. `docs/reference/private-layer.md` says how to rewrite such an entry.
+
+**A `NOT CHECKED` line on `sandbox.allowUnsandboxedCommands` stands** until the layer declares
+`"allowUnsandboxedCommands": false` under `sandbox`. It fails nothing.
+
+**A login deny stops its program in a sandboxed command.** The program acts as logged out, or fails, and loses
+the settings in the same file. This follows from what each file holds; not every program was tried.
+
+- `gh` and `glab`: no call to the Git host as you.
+- npm and Yarn: no private package, and no registry or proxy that `~/.npmrc` or `~/.yarnrc.yml` sets.
+- Docker and Podman: no pull or push that needs a login. Docker loses its contexts too.
+- `kubectl`: no cluster.
+- Maven: no server login, mirror or proxy that `~/.m2/settings.xml` sets.
+- Terraform: no registry login, and no provider mirror that `~/.terraformrc` sets.
+- Git over HTTPS and curl: no login from `~/.git-credentials` or `~/.netrc`.
+- `aws`, `gcloud`, `az` and the other cloud tools: logged out.
+- `claude` and `ant`: inferred, no login or profile from `~/.claude/.credentials.json` or `~/.config/anthropic/`.
+  `overlay-skeleton/README.md`, "What a login deny stops", says what Anthropic's page says about these two.
+
+Where a session needs one of them, don't deny that place, and leave it out as in step 5. Every session can
+then read that login.
+
+The four checks don't read managed settings, the live `~/.claude/settings.json`, a project's settings or a seat's
+launch settings, and the doctor says so.
+
+## 2026-12-27 (an alert that reached no phone is said in the logs; ACTION if your private layer has an alert hook)
+
+`~/.config/dotfiles/alert` may now exit 3: no phone alert went out, and the hook tried the notice on this
+machine's screen. Each caller then says so in its log, counts the alert as told and doesn't call the hook again:
+
+- the nightly run, at the end of its line in `~/.local/state/dotfiles/nightly-audit.last`;
+- a refused apply and a failed run after an apply, on a new `no-phone-alert` line that `apply-status` shows;
+- `fleet-canonicals resume-at`, and the request runner's report of a session snapshot that stopped.
+
+An exit of 0, or with any other status, means what it did.
+
+ACTION: if your hook ends with 0 although its push failed, let it exit 3 there. Apply this base first: an
+older one takes a 3 for a failure and calls the hook a second time.
+
+## 2026-12-27 (the sandbox lock hides 6 more places; nothing to do)
+
+systemd 263 opened new sockets that any user can connect to. The sandbox lock now hides these from every
+sandboxed command too, so its list holds 34 places on Linux:
+
+- `/run/systemd/io.systemd.VarlinkMonitor`, which gives a live copy of the messages on systemd's local
+  sockets. A sealed value that a user service opens is among them, in clear text.
+- `/run/systemd/io.systemd.CryptEnroll`, `/run/systemd/io.systemd.Timedate` and
+  `/run/systemd/io.systemd.PTYBroker`.
+- The folders `/run/systemd/report` and `/run/systemd/resolve.hook`, with every socket in them.
+
+What you see: after the apply, a new session finds each of the places that exists as a device file or an
+empty folder. `sandbox-lock off` takes all 34 out.
+
 ## 2026-12-26 (installed Python tools start with the system's Python; ACTION on Python below 3.11, or with a copied trust script)
 
 The Python tools in `~/.local/bin` and `~/.local/share/git-secret-scan` now start with
@@ -65,6 +359,178 @@ that `~/.local/share/mise/installs/python/3.15/bin/python3` exists, else run
 `overlay-skeleton/opt-in/run_onchange_after_trust-mise-configs.sh.tmpl.example`: change your copy.
 It takes `python3` from `PATH` where `/usr/bin/python3` is missing. Replace its two `py=` lines and
 `exec "$py" "$tool"` with `exec "$tool"`.
+
+## 2026-12-26 (the secret scan names a Healthchecks ping key; nothing to do unless you allowed one)
+
+A commit is refused for a line that gives `HC_PING_KEY` a value of 22 characters by a common assignment, and
+for an `hc-ping.com` address that holds such a key. gitleaks' own rules let a key through when it holds a word
+such as `vpn`, or repeats many characters. The rule's comment in `~/.config/gitleaks/floor.toml` names the
+forms that it doesn't find. A line that reads the key from elsewhere still commits, and so does an address with
+a check's UUID. A stand-in of exactly 22 characters is refused: give it another length, or a `gitleaks:allow`
+comment.
+
+To do only if you allowed such a line as `generic-api-key`: the floor now reports it as `healthchecks-ping-key`
+or `healthchecks-ping-address`. In `.gitleaksignore`, add the fingerprint with the new name, and keep the old
+one, since the scan with the repository's own `.gitleaks.toml` still reports that. In `rule-allowances.json`,
+which acts on the floor alone, change the name.
+
+## 2026-12-26 (a commit refuses a new empty file that a sandbox left; nothing to do)
+
+Nothing to do after the apply. While a command runs, Claude Code's sandbox leaves empty files such as
+`.mcp.json` or `.bashrc` in a checkout, and `git add -A` staged them.
+
+- `git-large-files` refuses a new empty file under one of those names, at any depth, and prints the command that
+  takes it out of the commit. A file with content passes. `allow: <glob>` in `.large-files` lets an empty one
+  through. So does a merge of a branch that holds it, but not `merge --squash` or a cherry-pick.
+- `land` still refuses an untracked empty file of such a name that can be written. Its refusal now says that the
+  file is most likely a leftover, and may be deleted once no session that started in that checkout, or works in
+  or below it, is running a command.
+- When the checkout of the integration branch is dirty, `land` now names the files there, and `land status` says
+  so too.
+
+## 2026-12-26 (`claude-mask-sweep` could delete a file in use: `--remove` is switched off)
+
+Until the apply, don't run it with `--remove`. After it, the tool lists the stale files and deletes nothing.
+
+- `--remove` is refused with exit 2. A command that starts during the sweep can mount over a file that was just
+  listed as stale, and deleting that file breaks the command. It stays off until there is a run at each boot,
+  before any session starts. Leave the stale files where they are, too, while a session is working.
+- The tool was meant to refuse inside a sandbox, and it ran in one that shows an empty `/proc/1`. There it saw
+  only its own command's mounts, so a file in use elsewhere read as stale. Disregard any report that a session
+  made. It now refuses unless process 1 has a name and it is in the machine's own process namespace.
+- A folder written with `.`, a doubled slash or a slash at its end, or reached through a link, never matched a
+  mount, so files in use there read as stale. A folder is now resolved to its real path, and one that can't be
+  entered is refused.
+- When the mounts can't be read, or only in part, it stops with exit 2. It used to go on as if nothing were
+  mounted.
+
+## 2026-12-26 (`leak-guard` reads places in a push that it passed over; nothing to do)
+
+Nothing to do after the apply. A push is now refused for a listed word in these places too:
+
+- a line that a merge commit itself adds, new against every side. A line that a merge moves counts too;
+- the name and message of an annotated tag, also of a signed one that a merge took in, and a file or a
+  folder that a tag points at in a commit's place;
+- a text file that git calls binary: by a `binary` or `-diff` attribute, by a setting, or because its older
+  version was. The guard now looks at the content itself, and passes over a file with a NUL among its first
+  8000 bytes, unless the `diff` attribute marks it as text. Where git cannot show which lines are new,
+  every line of the file counts, old ones too. The commit hook does the same;
+- a commit that `git replace` or a grafts file hides in this clone.
+
+The fallback push hook in the base's own clone reads each pushed commit, where it read only the newest one.
+It reads files marked `binary` too. It misses one case: a line that only a merge commit adds and another
+commit removes, in a file that git calls binary for another reason. A git too old to know
+`GIT_ATTR_SOURCE` misses such a line in a file marked `binary` too.
+
+The first push of a new branch reads the whole history, which takes some seconds. It is refused for a key
+anywhere in it, one that is published already too.
+
+The commit hook no longer reads what a `textconv` setting makes of a file, such as the text of a word
+processor's document. It reads the file itself, as a push always did.
+
+## 2026-12-26 (`leak-guard` refuses a push that it cannot read; nothing to do)
+
+Nothing to do after the apply. Two kinds of push that went out unscanned no longer do.
+
+- A forced push over a remote commit that this clone lacks was not scanned at all. It is now scanned as a
+  new branch is: every commit that the remote is not known to hold. If it names a word that is on the
+  remote already, run the `git fetch` that the message gives, and push again. Then only what the push adds is scanned.
+- A push, or a `leak-guard range` (which `land check` runs), whose commits git cannot list or read is
+  refused. The message names the git call that failed, and gives git's own words. Its step makes a fresh
+  clone, and lends that clone's objects to the same command in the old one.
+- For a new branch, the guard asks the place that the push goes to what it holds already. It used to ask
+  the place that the remote fetches from. When a Git setting (`url.<base>.insteadOf`) swaps the push
+  address for another one, neither is asked: the whole history is scanned. A refusal then names the setting.
+- The fallback push hook in the base's own clone never searched for private keys: git took the pattern for
+  an option, and the hook hid the error. It searches now, and refuses a push when git could not search a file.
+  An older push from a clone with no `leak-guard` patterns was not searched for keys.
+
+## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
+
+Nothing to do after the apply. The request runner reads the new code on its next pass.
+
+- An error in the check or the serving of one request ended the runner's whole pass, so every seat's
+  requests behind it waited. Now that request alone is refused, and its result gives the error.
+- A request whose verb raises is `failed` and keeps its `<id>.running.json`. As before, other requests for
+  that name are refused until a person has looked and removed the file.
+- The runner's pass ends with an error, after it has served the queue, where a result could not be written.
+- A `down` or `refresh` that such an error stopped before is still stopped, and it is now refused at once.
+  A transcript line that may be a prompt and cannot be read still refuses these two for every seat.
+
+## 2026-12-26 (`wt-fetch-base` keeps its record outside the repository; nothing to do)
+
+- A repair: `wt-fetch-base`, worktrunk's hooks that fetch a new worktree's base, wrote a small file in
+  the repository's Git folder. A link planted there could send that write into another file. The
+  record is now in `~/.local/state/wt-fetch-base/`, a folder that no sandboxed session is granted, and
+  no link there is followed. An old `.git/wt-fetch-base.last` is no longer read; you can leave it.
+- The hooks write no file of their own in the Git folder, and their fetches no longer write
+  `.git/FETCH_HEAD`. What Git itself writes there (logs, refs, objects) is not covered.
+- `fleet-readout` took a copy's last fetch from that file alone. It now also reads the record the
+  hooks keep of a fetch from `origin`, and takes the newer time. A hook run inside a sandbox keeps no
+  record.
+
+## 2026-12-26 (a cap on new worktrees, off until you write `~/.dotlocal/worktree-cap`)
+
+- A new tool, `worktree-cap`, runs in worktrunk's `pre-switch` hook. It refuses a new worktree, with
+  nothing made, once a limit is reached. The limits are worktrees with installed packages, worktrees
+  made since midnight and free space. A worktree made less than 10 minutes ago counts as one with
+  packages, since they may still be on the way. A switch to an existing worktree is never refused.
+- In a reftable repository Git's records do not say which branch a worktree is on. So the default
+  branch's worktree counts too, and one creation counts twice until its `pre-start` hook runs.
+- It checks nothing until `~/.dotlocal/worktree-cap` holds a line such as
+  `packages=5 new-per-day=5 free-gib=150`
+  ([the format](docs/reference/private-layer.md#dotlocalworktree-cap)). Write that line, in your
+  private layer, on each machine where you want the cap. The apply regenerates worktrunk's config.
+- Its claims are in `~/.local/state/worktree-cap/`, which no sandboxed session is granted, so a
+  creation inside a sandbox is refused.
+- The cap guards against accidents. A session that alters its own Git records can make its count
+  untrue.
+- Not covered: `wt switch --no-hooks`, a plain `git worktree add`, and `fleet-repo`. A worktree
+  removed today is no longer counted.
+- A switch to a worktree with a detached HEAD no longer fails in the `fetch-base` hook.
+
+## 2026-12-26 (the nightly run of the suites never ends silently; nothing to do)
+
+Nothing to do after the apply, which reloads the user manager.
+
+- The limit of `dotfiles-nightly-audit.service` is now 4 h 30 min, from 3 h.
+- The unit's `ExecStopPost=` reports a run that was stopped, killed or crashed: a `FAIL` line in
+  `~/.local/state/dotfiles/nightly-audit.last`, and an alert. The line reads `started` until then.
+- On Linux, when the alert hook exits non-zero in the nightly run, the unit calls it a second time.
+- The suites' own result is in `nightly-audit.suites`, beside that file.
+- A Mac has nothing that runs after the job: a stopped or killed run there leaves `started`, with no
+  alert. So does a run by hand that Ctrl-C ends.
+
+## 2026-12-26 (no size of the standing stops file stops a start; nothing to do)
+
+Nothing to do after the apply. `fleet-canonicals` reads the file at each start.
+
+- A `standing-stops.md` over 16,000 bytes was not shown: every first prompt said that the stops could not
+  be read. It is now shown whole, and the output of the start has one warning line with the size.
+- A prompt is one argument of at most 131,071 bytes. Where it would be longer, it names the file's
+  path. It tells the session to read all of the file before any other work.
+- A missing, empty, unreadable or non-plain file, and one that is not UTF-8 or holds a NUL byte, is said
+  in the prompt as before.
+
+## 2026-12-25 (a seat's MCP server file may come from the private layer; nothing to do without the key)
+
+- `canonicalMcpConfig` also takes `claude/seats/<name>.json`, relative to `~/.dotlocal`, such as
+  `claude/seats/example-mcp.json`. An apply can write that file, so it needs no root step. `up`, `refresh` and
+  `resume --fork` pass it as before. The file must be readable JSON with an `mcpServers` object, with no symbolic
+  link on it below `~/.dotlocal`. Its owner and mode are not checked. A path under `/usr/local/lib/` keeps its
+  rule.
+- **Apply the base before a private layer's record uses the new form.** An older `fleet-decl` refuses the line.
+- A server file is now looked at again right before `claude` starts. A refusal there leaves a `refresh` with its
+  old session stopped.
+- A server with no program is now named. Its `command` is a full path to no file that can run. Or that file
+  starts with `#!` and a full path that names none. For `/usr/bin/env NAME`, only `env` is checked. A link
+  that loops and a name too long name no file.
+- `refresh` refuses such a server before it stops a running session. It names two ways on: repair the install,
+  or `down`, a wait until `status` no longer shows the seat running, and then `up`. It also names each server
+  that was not checked. Every start says a server with no program in one line and starts the seat.
+- A server whose `type` is there and isn't `stdio` is not checked. A `url` changes nothing.
+- A `command` is also not checked when it holds `${` or can't be read. The same holds when a look at it or at
+  its interpreter is not allowed. `refresh` and every start say so and go on.
 
 ## 2026-12-25 (nine tools start with the system's Python, not through `uv`; ACTION before the apply)
 
@@ -109,6 +575,59 @@ with 2:
 
 `bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone` and `land` read no TOML and do not
 need Python 3.15.
+
+## 2026-12-25 (`adr-lint` counts "Accepted, D1 to D9" as accepted)
+
+- A record with a status such as "Accepted, D1 to D9" or "Living, D1 to D3" was not counted as
+  decided. `adr-lint` asked it for no review and no tracking entry.
+- It now does. A run with `--review-floor` or `--floor` can refuse a record that passed before. Add
+  what the finding names to that record.
+- A "Living, D1 to D3" record now also gets the advisory Living contract findings.
+
+## 2026-12-25 (Nx keeps no copy of its compiled file in /tmp for each worktree)
+
+- A package install in a new worktree left a copy of Nx's compiled file, about 27 MiB, in
+  `/tmp/.nx`. Each new worktree added one, so `/tmp` could reach its limit.
+- `wt-bootstrap` now gives each install `NX_SKIP_NATIVE_FILE_CACHE=true`, and the base's Claude
+  settings declare it in each session's `env`. Nx then loads the file from the checkout.
+- An ordinary running session takes the added `env` key without a restart. What a background session
+  does with an added key is not measured.
+- This entry asks for no deletion. How long an existing copy stays depends on how that system
+  cleans `/tmp`.
+
+## 2026-12-25 (no skill or message hands over a worktree removal; a finished worktree stays)
+
+Nothing to do after the apply. Leave a finished worktree where it is. Don't run a removal command for it, and
+don't delete its directory by hand.
+
+- A removal can start a program that the repository's config names, with your access. No safe route exists yet.
+- To free space, delete the ignored folders that a tool rebuilds, such as `node_modules`. Check each with
+  `git check-ignore` first. Where one is a link, delete the link, never its target.
+- A session no longer builds a removal list. The skills `working-in-worktrees`, `scratch-copies` and
+  `parking-and-handoff` say what it does instead.
+- `wt-fetch-base` no longer prints a removal command when it cannot fetch the base of a new worktree. The
+  worktree stays, and you create one under a new branch name once a remote can be reached.
+- `claude-worktree-hook` refuses the same commands. Its refusal of a removal now says that the worktree
+  stays, and why, and hands the removal to nobody.
+- `worktree-removable` says of a missing worktree that its folder is gone or was moved, and no longer names
+  `git worktree prune`. Pruning can lose the work of a worktree that was only moved.
+- The alias `wt done` is unchanged.
+
+## 2026-12-25 (`worktree-removable` prints no removal command, and runs nothing that a repository names; nothing to do)
+
+Nothing to do. An apply deploys `worktree-removable` and `repo-read` together, and the first needs the second.
+
+- **No removal command is printed.** `git worktree remove` and `wt remove` first read the worktree's status
+  with the repository's config, and can start a filter that it names. No option turns filters off. The list
+  still says which worktrees the rules would allow to go, each with a line that says why it has no command.
+- The tool asks through `repo-read`, which reads no config, hook or filter of the repository. Where
+  `repo-read` can't answer, the worktree is kept with the reason. That is so for a bare-container layout and
+  for a reftable repository, which it listed before.
+- A worktree whose index holds a submodule is now kept.
+- A file now reads as changed where only a setting or filter of the repository made it unchanged.
+  Examples are `core.autocrlf` and Git LFS.
+- `repo-read` has new questions: `changed --flags`, `changed --ignored` and `reflog DIR REF`.
+  `changed --each-file` also says on stderr when the index holds a submodule.
 
 ## 2026-12-25 (ACTION after the apply: see each configuration point at work)
 
@@ -307,7 +826,7 @@ The user runs each command, in a terminal and not in a session. The session give
    ```
 
    Mend each `CONFLICT` in the private layer before the apply.
-7. `chezmoi diff`, then `chezmoi apply`. In the diff, look for a file of the user's own that would be replaced. If there is one, here or in step 8's diff, copy it into `~/dotfiles-before` before the apply. Right: `apply-status` says `deployed` for `base`. The suites that run afterwards end with `post-pass` some minutes after that.
+7. `chezmoi diff`, then `chezmoi apply`. In the diff, look for a file of the user's own that would be replaced. If there is one, here or in step 8's diff, copy it into `~/dotfiles-before` before the apply. Right: `apply-status` says `deployed` for `base`. The suites run after that, and `apply-status` says `post-pass` once they have passed.
 8. `chezmoi-overlay diff`, then `chezmoi-overlay apply`. Right: `deployed` for `overlay`. Then run `chezmoi apply ~/.claude/settings.json`, and read what it says. Right: it ends with exit 0.
 9. `sh ~/.local/share/chezmoi/setup/overlay-doctor`. Right: exit 0, and no `CONFLICT`.
 10. Only where a project uses `pre-commit`: the rebuild of its hook folder, in the order of the entry of 2026-12-22. It downloads about 0.6 GB. **Skip it where part 1, step 4 showed `allowManagedPermissionRulesOnly` true.** The base's deny rules don't count there, so the tool would report a protection that isn't there.
@@ -335,7 +854,7 @@ The user runs each command, steps 1 to 6 in one terminal, with every Claude sess
 When to go back, and when not:
 
 - If the apply was refused before it wrote anything, there is nothing to take back. Mend what it names.
-- If it stopped at a download, run `chezmoi apply --exclude=externals`. The rest then lands.
+- If it stopped at a download, nothing was changed. Run it again once GitHub can be reached. `--exclude=externals` doesn't get past it.
 - If one piece is broken, propose to switch it off, and report it.
 - If commits, sessions or the shell don't work, go back.
 
@@ -362,7 +881,24 @@ So the steps are:
    ```
 
    If Git refuses because of uncommitted changes, stop and commit them on a branch first.
-4. Apply the old version, in both layers: `chezmoi apply`, then `chezmoi-overlay apply`. A warning that the config file template has changed is expected.
+4. Apply the old version, in both layers. A warning that the config file template has changed is expected. Look first: `ls -A ~/.claude/standards ~/.claude/skills/kb-tier0-writes` must find no file, since the new version deleted them. If it finds one before the first command below has run, it was made since: move it into `~/dotfiles-before`. Then:
+
+   ```sh
+   chezmoi apply --force ~/.claude/standards ~/.claude/skills/kb-tier0-writes
+   chezmoi apply
+   chezmoi-overlay apply
+   ```
+
+   The first command brings back 7 files that the new version had deleted: `SKILL.md` of the skill `kb-tier0-writes`, and in `~/.claude/standards` the files `autonomy.md`, `corrections.md`, `delegation.md`, `sessions.md`, `verification.md` and `working-style.md`. Without it, `chezmoi apply` stops at each of them and asks, as "has changed since chezmoi last wrote it". `--force` answers for every changed file that its command covers, so give it these two paths only. If it says "not managed", the old version is from before that folder: leave that path out, and run it again.
+
+   If the second or third command asks about another file, leave the question open. If that file exists, copy it first, in a second terminal. Type its path from the home folder in place of the words in capitals, and keep the quotes:
+
+   ```sh
+   f="PATH FROM HOME"
+   ( cd ~ && mkdir -p "dotfiles-before/asked/$(dirname "$f")" && cp -pR "$f" "dotfiles-before/asked/$f" ) && echo copied
+   ```
+
+   Right: it prints "copied". Only then answer `overwrite`. If it doesn't, stop, and answer `quit`.
 5. List what the old version manages, and move aside what only the new one had. Nothing is deleted: each file goes to `~/dotfiles-before/leftover-files`, under its own path. To undo it, move it back.
 
    ```sh
@@ -392,7 +928,7 @@ So the steps are:
 8. Start each seat. The old tool may refuse a handoff that the new one placed. It dates that file by its first commit. If it does, record the file again: `fleet-canonicals handoff <seat> --set <its handoff file>`.
 9. Check: one commit in a repository of the user's own, one session, and `apply-status`.
 
-What stays, and does no harm: the packages from the Brewfile, and the new tools' records under `~/.local/state`. The answers in `asks` stay there too, and the old version can't read them.
+What stays, and does no harm: empty folders of the new version, the packages from the Brewfile, and the new tools' records under `~/.local/state`. The answers in `asks` stay there too, and the old version can't read them.
 
 To try again on another day: `git switch main` in both sources, give `~/dotfiles-before` another name, and start from part 1.
 
@@ -492,6 +1028,20 @@ To try again on another day: `git switch main` in both sources, give `~/dotfiles
 - A snapshot's author is `git-snapshot`. `--untracked` covers the whole checkout from a subfolder too.
 - Where git would use another ignore file than your global one, as when the repository's own config sets
   `core.excludesFile`, neither of the two counts. A file that only one of them names is saved.
+
+## 2026-12-24 (a seat may start with an MCP server file of its own; nothing to do without the key)
+
+- The fleet record takes `canonicalMcpConfig` on a seat's project: one server file, under `/usr/local/lib/`,
+  such as `/usr/local/lib/example-server/server.json`. The entry of 2026-12-25 above adds a second place.
+  `up`, `refresh` and `resume --fork` pass it as `--mcp-config`, right before `--settings`. A seat
+  without the key starts as before.
+- **A seat's line may land only when its file is installed.** A file under `/usr/local/lib/`, and every folder
+  above it, must be root's, not writable by group or others, and no symbolic link. The file must be readable
+  JSON with an `mcpServers` object. Else the start is refused, and `refresh` refuses before it stops the seat.
+- **The first start with the key is an `up`** (or a `refresh`, which closes the old session first). A wake
+  keeps the old session's options.
+- `resume` never wakes a seat with the key in place. It refuses and names the command to run.
+- `resume`, the wake in place included, now reads the record. While the record can't be read, it wakes no seat.
 
 ## 2026-12-24 (`fleet-repo update` runs nothing that a checkout's config or hooks name; some checkouts are now held)
 

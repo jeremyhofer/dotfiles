@@ -32,7 +32,9 @@ if SKEL="$here/../overlay-skeleton" sh "$script" "$tmp/new-overlay" 2>/dev/null;
 [ -f "$tmp/new-overlay/dot_dotlocal/zshenv.tmpl" ]                 || { echo "FAIL: zshenv.tmpl stub"; exit 1; }
 [ -f "$tmp/new-overlay/dot_config/nvim/spell/private.utf-8.add" ]  || { echo "FAIL: private spell stub"; exit 1; }
 grep -q 'FIXME(overlay-doctor)' "$tmp/new-overlay/dot_dotlocal/gitconfig" || { echo "FAIL: gitconfig missing FIXME sentinel"; exit 1; }
-# Tier H (leak-guard) must NOT be scaffolded (home-only):
-[ ! -e "$tmp/new-overlay/dot_dotlocal/git-leak-markers" ]          || { echo "FAIL: leak-guard should not be scaffolded"; exit 1; }
-echo "ok:   Tier-B/C stubs land; Tier-H (leak-guard) absent"
+# The files that the doctor's four checks read come with it.
+for f in dot_dotlocal/git-leak-markers dot_dotlocal/git-leak-sensitive LEAK-EXAMPLES CHECKS-LEFT-OUT; do
+  [ -f "$tmp/new-overlay/$f" ] || { echo "FAIL: $f stub"; exit 1; }
+done
+echo "ok:   Tier-B/C stubs land, with the files that the four checks read"
 echo "PASS"

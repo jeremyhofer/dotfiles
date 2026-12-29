@@ -65,13 +65,14 @@ classified in the commit that adds it.
 
 A write row with `inSession = false` may also carry `keptOut = true`.
 It marks a path that no session may hold a write entry over, such as a tool's record of itself.
-Six rows carry it:
+Eight rows carry it:
 
 - the record of `local-context-sync`;
 - the call log of `machine-log`;
 - the clone of the nightly run (`~/.local/state/dotfiles/nightly-audit`), whose code runs outside every sandbox;
 - the state folders of `pre-commit-rebuild` and of `sandbox-lock`;
-- the folder where `repo-read` makes its private git folder.
+- the folder where `repo-read` makes its private git folder;
+- the state folders of `wt-fetch-base` and of `worktree-cap`, which their hooks write outside the sandbox.
 
 `sandbox-grants check` reports only rows with `keptOut` (`EXPOSED`, below); a row without the field
 is never reported, whatever its `inSession`. The field is optional and is carried into the JSON copy.
@@ -91,13 +92,15 @@ is caught at the first apply, and by the suites before a commit.
 ## Cache folders the base denies writes to
 
 The base grants every session `~/.cache`. Some folders under it hold programs that run later outside
-every sandbox. The base's `permissions.deny` denies every session writes into three of the folders:
+every sandbox, or that an apply installs. The base's `permissions.deny` denies every session writes into
+four of the folders:
 
 | Folder | What runs from it |
 | :- | :- |
 | `~/.cache/yay` | yay's package build clones: Git, and each package's build file, at the next update |
 | `~/.cache/mise/python/pyenv` | mise's clone of pyenv, run when it lists or compiles Python versions |
 | `~/.cache/pre-commit` | the hooks the `pre-commit` tool installed, at the next commit from a terminal |
+| `~/.cache/chezmoi` | the archives that an apply installs, oh-my-zsh among them, for the base and for the private layer |
 
 Each has the rules `Edit(~/<folder>)` and `Edit(~/<folder>/**)`. Claude Code adds them to the
 sandbox's `denyWrite`, so they hold for commands as for the file tools. There a trailing `/**` is the
@@ -106,9 +109,12 @@ folder holds, so the bare rule covers the name.
 
 A deny on a folder does not cover the folders above it. On Linux, pyenv's rule is a read-only mount
 inside the writable `~/.cache`. So a command may be able to rename `~/.cache/mise` or
-`~/.cache/mise/python`, and then make a new `pyenv` at the old path. `tests/test-cache-deny-rename.py`
-measures that rename on scratch mounts. Its recorded result is that the rename works, a prediction until
-its first run outside a sandbox. It fails on a machine that measures otherwise. It skips in a session's sandbox, so run it from a terminal:
+`~/.cache/mise/python`, and then make a new `pyenv` at the old path.
+
+`tests/test-cache-deny-rename.py`
+measures that rename on scratch mounts. Its recorded result is that the rename works. Runs outside a
+session measured that on Linux on 2026-12-27 and 2026-12-28. It fails on a machine that measures otherwise.
+It skips in a session's sandbox, so run it from a terminal:
 
 ```sh
 python3 tests/apply-suites.py run cache-deny-rename
@@ -121,9 +127,9 @@ source, not run). From a terminal they work as before.
 On Linux the sandbox holds a deny for a missing path with a placeholder, an empty file, which a
 killed command can leave on disk. So `run_after_create-sandbox-deny-dirs.sh.tmpl` makes the folders
 on each apply and replaces an empty file left there. It makes pyenv's and pre-commit's on every
-Linux machine, and yay's on Arch and the systems built on it. It makes `~/.local/state/sandbox-lock`,
-the folder of `sandbox-lock`, for the same reason. After a cleared cache the placeholder
-can come back until the next apply. yay, mise or pre-commit may then fail to make its folder.
+Linux machine, chezmoi's too, and yay's on Arch and the systems built on it. It makes `~/.local/state/sandbox-lock`,
+the folder of `sandbox-lock`, for the same reason, and `~/.local/state/dotfiles`. After a cleared cache the placeholder
+can come back until the next apply. yay, mise, pre-commit or chezmoi may then fail to make its folder.
 
 This runs the apply's folder step alone, from a terminal. It touches only those paths, and it removes
 nothing but an empty file there:
@@ -134,6 +140,111 @@ chezmoi execute-template < "$(chezmoi source-path)/run_after_create-sandbox-deny
 
 macOS rules a path by name and needs no folder. mise keeps its cache under `~/Library/Caches`
 there, so the pyenv rule does not cover its clone on a Mac.
+
+### chezmoi's folder
+
+The deny is on `~/.cache/chezmoi` and not only on `external`, where the archives are. A command could
+otherwise rename the folder above `external` and make a new one. The private layer's cache, `overlay`,
+lies in it too, and an apply of that layer installs from there.
+
+Whether a command can still rename a folder above this one depends on the system:
+
+- **Linux:** `~/.cache` is a mount of its own in a session's sandbox, as its list of mounts shows. The deny
+  makes `~/.cache/chezmoi` another. No folder lies between the two, and the kernel refuses to rename a mount
+  point. `tests/test-cache-deny-rename.py` tries both renames on scratch mounts, but only where bwrap starts,
+  so not in a session. That case has not run there yet. It is a prediction until its first run after an apply
+  or in the nightly.
+- **macOS:** the sandbox makes no mounts, so that reason doesn't hold there. Nobody has measured whether a
+  command can rename `~/.cache` and put another `chezmoi` in a new one.
+
+So the deny is only the second guard, on both systems. The first is the checksum of each pin
+([`private-layer.md`](private-layer.md#third-party-archives)): chezmoi refuses an archive that differs,
+whoever wrote it.
+
+`chezmoi diff`, `chezmoi status`, `chezmoi-overlay diff` and `chezmoi-overlay status` work in a session
+while the cache holds each archive. They write nothing there. After a pin moved, and until the next
+apply, the cache lacks the new archive. The command then fails with `mkdir` or `open`, a path in
+`~/.cache/chezmoi`, and "read-only file system" or "permission denied". Give it a cache of its own:
+
+```sh
+chezmoi diff --cache "$TMPDIR/chezmoi-cache"
+```
+
+That downloads each archive, so the session must reach `github.com` and `codeload.github.com`.
+`--exclude=externals` and `--refresh-externals=never` don't help: chezmoi reads every archive first.
+
+### Files that start outside the sandbox
+
+A shell, a hook, git or ssh reads some files at its start and runs what they hold, outside every sandbox.
+So do Claude Code, mise, chezmoi, a unit and a login. No grant of the base lets a command write them. The file tools
+(Edit, Write) are not bound by the sandbox, so the base's `permissions.deny` holds an `Edit(...)` rule for
+each file in this table. The list is not complete: [what stays open](#what-stays-open).
+
+| Denied to every session's file tools | Who changes it |
+| :- | :- |
+| `~/.zshenv`, `~/.zshrc`, `~/.zprofile`, `~/.gitconfig`, `~/.ssh/config`, `~/.claude/statusline-command.sh`, `~/.local/share/git-secret-scan/` | the base's source, then `chezmoi apply` |
+| `~/.dotlocal/zshenv`, `~/.dotlocal/zshrc`, `~/.dotlocal/claude/`, `~/.dotlocal/hooks/`, `~/.dotlocal/zprofile`, `~/.dotlocal/gitconfig`, `~/.dotlocal/ssh/config`, `~/.claude/hooks/` | the private layer's source, then `chezmoi-overlay apply` |
+| `~/.local/bin/`, `~/.local/libexec/`, `~/.config/sway/`, `~/.config/i3/`, `~/.config/autostart/`, `~/.config/environment.d/`, `~/.config/mise/`, `~/.config/systemd/user/`, `~/Library/LaunchAgents/` | the source of the layer that has the file, then that layer's apply |
+| `~/.config/chezmoi/` | `chezmoi init`, or a person from a terminal |
+| `~/.claude/plugins/`, `~/.local/share/claude/versions/`, `~/.local/share/uv-tools/`, `~/.local/share/pipx/`, `~/.local/share/fnm/`, `~/.local/share/mise/`, `~/.oh-my-zsh/`, `~/.local/state/oh-my-zsh/` | the tool itself, run by an apply or by a person |
+| `~/.claude/shell-snapshots/`, `~/.claude/session-env/`, `~/.claude/rm-guard/`, `~/.claude.json`, `~/.claude/.config.json` | Claude Code and its hooks only |
+
+Of `~/.dotlocal` only the parts that run are listed, because sessions read the private halves of the
+skills there.
+
+`fleet-canonicals` adds three rules for each seat, for `.claude/settings.json`,
+`.claude/settings.local.json` and `.mcp.json`. They hold in each repository that the seat writes or
+starts in ([`fleet-sessions.md`](fleet-sessions.md#what-a-seat-can-reach-access)).
+
+#### The apply ledger's folder
+
+`~/.local/state/dotfiles` has the rules `Edit(~/.local/state/dotfiles)` and `Edit(~/.local/state/dotfiles/**)`.
+The ledger in it, `apply.log`, names the commit of the last whole apply on the machine. The nightly run starts that
+commit's suites outside every sandbox. A line changed there could pick another commit that the checkout holds.
+
+- **What the rules bind.** The file tools, and commands in a sandbox. No grant of the base let a sandboxed
+  command write there before, so for commands nothing changes.
+- **What they don't bind.** A command outside a sandbox, on Linux and on macOS. The apply's hooks and the
+  nightly run write there that way.
+- **What a session doesn't keep.** `tests/apply-suites.py` copies each run's Nx profile and CPU seconds to
+  `nx-profiles` in that folder. A sandbox refuses that write for a `check` or a
+  `run` that a session starts. The script goes on without a word, and no copy is kept. The latest profile stays in the
+  checkout's `.nx/`.
+- **How to read it.** Use `apply-status`, or the Read tool for a log.
+
+#### What stays open
+
+The file tools can still write these, among others that nobody has found yet:
+
+- **`~/.claude/skills/` and `~/.claude/agents/`.**
+- **A denied name written in another case on a Mac**, such as `~/.ZSHENV`. The file system there ignores
+  case by default, so it names the same file. Nobody has tried whether the rule refuses it. A real session
+  needs a login, so the suites can't try it.
+- **The three files above in a subfolder of a repository.** The seat rules name the repository's root and
+  the launch directory.
+- **A repository's files, for a session that is no seat.** It has only the rules of the shared settings.
+- **A folder that is only on the `PATH` of a hook, or of a unit that sets none.** A test reads the commands
+  and the `PATH` that the base's units and LaunchAgents set, not those. Find such a folder by hand.
+- **Homebrew's folder `/opt/homebrew` on a Mac.** It lies outside the home folder and its owner can write
+  it, so the file tools can too. No rule covers it.
+- **`.git/hooks` and `.git/config` of the repository a seat starts in, when no seat's record lists it.**
+  Claude Code itself protects them for the folder a session starts in, for commands.
+- **A linked worktree's own copies are not covered.** The rules name the checkout, so a file tool can still
+  write the three files in a worktree of it, unless the seat starts there.
+- **A record in which no seat declares `canonicalWrites` or `canonicalData` adds none of the seat rules.** A
+  seat started from such a record has only the rules of the shared settings.
+
+**Read these files with the Read tool.** An `Edit` rule can refuse a command that only reads, such as
+`sed -n` on a file in `~/.local/bin`.
+
+Claude Code adds each rule to the sandbox's `denyWrite`:
+
+- For the paths under the home folder that changes nothing. They lie outside every write grant.
+- In a repository, a sandboxed merge, checkout or rebase that has to replace one of the three files
+  fails. `land` sees it first and refuses. Do such a merge from a terminal. This was so before the
+  rules in the folder a session starts in, where Claude Code protects these names itself. Files that
+  it left behind show the same for added directories.
+- A command outside the sandbox, a hook and an MCP server are not bound.
 
 ### A session's own pre-commit hooks
 
@@ -450,7 +561,8 @@ sandbox-grants list --all
 
   **Fixing a line.** A hit from `allowWrite` or an added directory in the user settings: change it where the settings are made,
   the domain's settings fragment or the base's data file, because the apply overwrites the arrays it
-  declares in `~/.claude/settings.json`. A `permissions.allow` rule: also delete it from the live file (and
+  declares in `~/.claude/settings.json`. A `permissions.allow` rule: a person also
+  deletes it from the live file, in a terminal (and
   from the fragment's `ensureAllow` if it is listed), because the apply only appends to
   `permissions.allow` and never removes a rule. In another `--settings` file, the line says to change that
   file itself, which the apply does not write. In a repository file, it says to change the entry where that

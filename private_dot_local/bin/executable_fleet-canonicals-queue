@@ -87,6 +87,14 @@ construction, at the moment it writes the request, and the runner serves a new r
 seconds. A waiting pass writes no audit line, so waiting never counts against the rate limits.
 Only a positive reading of work waits; a listing or transcript that cannot be read refuses at once.
 
+AN ERROR ENDS ONE REQUEST, NOT THE PASS. A request whose check raises is refused, and its result gives the
+error, which names the file where one was the cause. One whose verb raises after the claim is `failed`: it is
+never run a second time, and its running marker stays, so requests for the same name are refused until a
+person has looked. The pass goes on with the next request. An error that no single request caused (the queue
+folder, the sessions list, the audit, a program that cannot be started, no files or room left) ends the pass,
+and the requests stay queued (PassFailed). A result or a rename that fails for one request holds no other. The
+pass then ends with an error, once the queue is served.
+
 A `down` OR `refresh` OF A SEAT A HUMAN PROMPTED RECENTLY WAITS TOO. No signal says a human is
 attached to a session, so the age of the seat's LAST TYPED PROMPT in its transcript stands in for one:
 while it is younger than HUMAN_RECENT_SECONDS (5 minutes) the request stays queued with a `waiting`
@@ -150,6 +158,7 @@ import contextlib
 import datetime
 import errno
 import fcntl
+import functools
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -334,6 +343,32 @@ def child_env() -> dict[str, str]:
     return env
 
 
+class PassFailed(Exception):
+    """An error that no single request caused: what every request of the pass shares could not be read or
+    written, or the machine is short of something. It ends the pass, and each request not served yet stays
+    queued. Any other error in a check or in the serving ends one request (serve_one, serve_or_leave)."""
+
+
+class CannotStart(PassFailed, OSError):
+    """A program could not be started. An OSError too, for the callers of `run` that catch one."""
+
+
+MACHINE_SHORT = (errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN, errno.ENOSPC, errno.EDQUOT)
+
+
+def error_text(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"[:500]
+
+
+def pass_on_shared(exc: Exception) -> None:
+    """Raise PassFailed where EXC is no single request's: PassFailed itself, or the machine out of files,
+    memory, processes or room. Called in an `except`, before the error is kept to one request."""
+    if isinstance(exc, PassFailed):
+        raise exc
+    if isinstance(exc, MemoryError) or isinstance(exc, OSError) and exc.errno in MACHINE_SHORT:
+        raise PassFailed(error_text(exc)) from exc
+
+
 def run(cmd: list[str], timeout: int = 60, extra_env: dict[str, str] | None = None,
         pass_fds: tuple[int, ...] = ()) -> tuple[int, str]:
     try:
@@ -343,6 +378,12 @@ def run(cmd: list[str], timeout: int = 60, extra_env: dict[str, str] | None = No
         return p.returncode, p.stdout
     except FileNotFoundError:
         return 127, f"not found: {cmd[0]}"
+    except OSError as exc:
+        # E2BIG is the arguments' own fault. An error that names no program and no shortage may have come
+        # after the start.
+        if exc.errno == errno.E2BIG or not exc.filename and exc.errno not in MACHINE_SHORT:
+            raise
+        raise CannotStart(f"{cmd[0]} cannot be started: {error_text(exc)}") from exc
     except subprocess.TimeoutExpired as e:
         out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode(errors="replace")
         return 124, out + f"\n(killed after {timeout}s)"
@@ -1213,13 +1254,14 @@ def record_cancel(rid: str, folder: Path, req: dict, by: str | None, why: str) -
                   "outcome": "cancelled", "check": None, "cancelled_by": by, "detail": why})
 
 
-def record_unrecorded_cancels() -> None:
+def record_unrecorded_cancels() -> list[str]:
     """The runner's half of every withdrawal. A withdrawn request whose result does not say cancelled
     (its withdraw was killed after the rename that withdrew it, or a runner pass that began before the
     cancel wrote `waiting` over its result) gets that result; every withdrawn request with no audit
     line saying it was cancelled gets one, carrying who cancelled it and why from its result. Under
-    each folder's withdraw lock, so a withdraw in progress is never recorded twice."""
-    audit = None
+    each folder's withdraw lock, so a withdraw in progress is never recorded twice. Returns a line for each
+    withdrawal that cannot be recorded; the next pass tries it again."""
+    audit, unrecorded = None, []
     for folder in sorted(d for d in QUEUE.iterdir() if d.is_dir()) if QUEUE.is_dir() else []:
         cancelled = sorted(folder.glob("*.cancelled.json"))
         if not cancelled:
@@ -1233,27 +1275,40 @@ def record_unrecorded_cancels() -> None:
             continue
         with stack:
             for p in cancelled:
-                rid = p.name[: -len(".cancelled.json")]
-                req = read_request(p) or {}
-                res = read_request(folder / f"{rid}.result.json") or {}
-                if res.get("outcome") != "cancelled":
-                    record_cancel(rid, folder, req, None,
-                                  "withdrawn; the process that withdrew it ended before recording it, so "
-                                  "the runner recorded it")
-                    res = read_request(folder / f"{rid}.result.json") or {}
-                if audit is None:
-                    audit = read_audit()
-                if audit_records_cancelled(audit, rid):
-                    continue
-                entry = {"at": now(), "verb": audit_field(req.get("verb")),
-                         "requester": audit_field(req.get("requester")),
-                         "outcome": "cancelled", "check": None,
-                         "cancelled_by": audit_field(res.get("cancelled_by")),
-                         "detail": audit_field(res.get("detail"))}
-                audit_ident(entry, "id", rid)
-                audit_ident(entry, "name", req.get("name"))
-                append_audit(entry)
-                audit.append(entry)
+                try:
+                    audit = record_one_cancel(p, audit)
+                except Exception as exc:    # noqa: BLE001 -- one withdrawal never holds the queue
+                    pass_on_shared(exc)
+                    unrecorded.append(f"the withdrawal {p} cannot be recorded: {error_text(exc)}")
+    return unrecorded
+
+
+def record_one_cancel(p: Path, audit: list[dict] | None) -> list[dict]:
+    """Record the withdrawal in P where its result or its audit line is missing. AUDIT is the audit as read
+    so far, None before the first read; it is returned for the next one."""
+    folder = p.parent
+    rid = p.name[: -len(".cancelled.json")]
+    req = read_request(p) or {}
+    res = read_request(folder / f"{rid}.result.json") or {}
+    if res.get("outcome") != "cancelled":
+        record_cancel(rid, folder, req, None,
+                      "withdrawn; the process that withdrew it ended before recording it, so "
+                      "the runner recorded it")
+        res = read_request(folder / f"{rid}.result.json") or {}
+    if audit is None:
+        audit = read_audit()
+    if audit_records_cancelled(audit, rid):
+        return audit
+    entry = {"at": now(), "verb": audit_field(req.get("verb")),
+             "requester": audit_field(req.get("requester")),
+             "outcome": "cancelled", "check": None,
+             "cancelled_by": audit_field(res.get("cancelled_by")),
+             "detail": audit_field(res.get("detail"))}
+    audit_ident(entry, "id", rid)
+    audit_ident(entry, "name", req.get("name"))
+    append_audit(entry)
+    audit.append(entry)
+    return audit
 
 
 def cmd_cancel(argv: list[str], usage: str) -> int:
@@ -2774,6 +2829,26 @@ def cmd_waits(argv: list[str]) -> int:
 class Wait(str):
     """A refusal that may clear by itself: the request stays queued and is checked again."""
 
+
+def shared_read(read):
+    """READ, a method of Pass, with an error in it raised as PassFailed."""
+    @functools.wraps(read)
+    def reading(self):
+        try:
+            return read(self)
+        except PassFailed:
+            raise
+        except Exception as exc:
+            raise PassFailed(f"{read.__name__}: {error_text(exc)}") from exc
+    return reading
+
+
+def rows_checked(rows: list | None) -> list[dict] | None:
+    if rows is not None and not all(isinstance(r, dict) for r in rows):
+        raise ValueError("the sessions list holds an entry that is no object")
+    return rows
+
+
 class Pass:
     """What one serve-requests pass reads once and shares across its requests."""
 
@@ -2786,38 +2861,56 @@ class Pass:
         self._trust: tuple[int, set[str]] | None = None
         self._override: dict | None = None
         self._presence: Presence | None = None
+        self._no_presence: Exception | None = None
+        self.unrecorded: list[str] = []         # the requests whose result or state could not be written
         self.snapshot = [(p, read_request(p)) for p in queued()]
         # Each request's park sidecar, read now, before any request runs: nothing read after a verb
         # executes can stop its result and audit line being written.
         self.sidecars = {p: read_json_bounded(p.with_name(p.name[: -len(".request.json")] + ".park.json"),
                                               SIDECAR_READ_MAX) for p, _ in self.snapshot}
 
+    @shared_read
     def usage_override(self) -> dict:
         if self._override is None:
             self._override = usage_override()
         return self._override
 
+    @shared_read
     def live(self) -> list[dict] | None:
         if self._live is False:
-            self._live = agents()
+            self._live = rows_checked(agents())
         return self._live  # type: ignore[return-value]
 
+    @shared_read
     def every(self) -> list[dict] | None:
         if self._all is False:
-            self._all = agents(all_rows=True)
+            self._all = rows_checked(agents(all_rows=True))
         return self._all  # type: ignore[return-value]
 
     def refresh_listing(self) -> None:
         self._live = False
         self._all = False
 
+    @shared_read
+    def declared(self) -> tuple[list[str], dict[str, str]] | None:
+        return seat_declarations(hostname())
+
     def presence(self) -> "Presence":
-        """The presence mark as of this pass, read once: every seat's transcript is read for it."""
+        """The presence mark as of this pass, read once: every seat's transcript is read for it. A line in one
+        of them that may be a prompt and cannot be read raises, so each stop that asks for the mark is
+        refused, whichever seat it is for, and the requests that need no mark are served."""
+        if self._no_presence is not None:       # read once for the pass, also where the reading fails
+            raise self._no_presence
         if self._presence is None:
-            declared = seat_declarations(hostname())
-            self._presence = presence_now(self.t, declared[0] if declared else [], self.live() or [], self.cfg)
+            declared = self.declared()
+            try:
+                self._presence = presence_now(self.t, declared[0] if declared else [], self.live() or [], self.cfg)
+            except UnreadPrompt as exc:
+                self._no_presence = exc
+                raise
         return self._presence
 
+    @shared_read
     def trust(self) -> tuple[int, set[str]]:
         if self._trust is None:
             rc, out = run(sibling("claude-trust-check", "FLEET_TRUST_CHECK_CMD") + ["--names-only"], timeout=120)
@@ -3124,7 +3217,7 @@ def seven_day_pct(t: int) -> tuple[float | None, str]:
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
             mtime = f.stat().st_mtime
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(d, dict):
             continue
@@ -3351,11 +3444,26 @@ def transcript_lines_backward(session_id: str, chunk: int = 512 * 1024):
     return gen()
 
 
+class UnreadPrompt(ValueError):
+    """A transcript holds a line that may be a prompt and cannot be read."""
+
+
 def last_typed_prompt_at(session_id: str) -> int | None:
     """Epoch seconds of the session's last typed prompt, however far back, or None when the
-    transcript holds none or cannot be found. A read that fails raises OSError."""
+    transcript holds none or cannot be found. A read that fails raises OSError, and a line that may be a
+    prompt and cannot be read raises UnreadPrompt, which names the file."""
     lines = transcript_lines_backward(session_id)
-    return None if lines is None else last_typed_prompt_in_raw(lines)
+    if lines is None:
+        return None
+    try:
+        return last_typed_prompt_in_raw(lines)
+    except OSError:
+        raise
+    except Exception as exc:
+        hits = transcript_hits(session_id)
+        raise UnreadPrompt(f"a line that may be a prompt cannot be read in {hits[0] if hits else session_id} "
+                           f"({error_text(exc)}). A later prompt typed to that seat clears it, and a person can still stop a seat "
+                           "from a terminal") from exc
 
 
 def last_typed_prompt_in_raw(lines) -> int | None:
@@ -3411,8 +3519,8 @@ def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
     session's LAST TYPED PROMPT stands in for one; replace this with the real signal if one appears.
     Where the session or its transcript cannot be found, nothing is held on this account: the
     working check has already refused what it cannot read. A transcript that fails to read refuses the
-    request. A line of a shape typed_prompt_text does not expect raises, and ends the runner's pass: it may
-    be a prompt, so no stop goes past it. Where the target's handoff pointer was recorded after that prompt, nothing is held either: the seat parked on what its human last said, so
+    request. A line of a shape typed_prompt_text does not expect raises, which refuses the request too
+    (serve_one): it may be a prompt, so no stop goes past it. Where the target's handoff pointer was recorded after that prompt, nothing is held either: the seat parked on what its human last said, so
     a stop carrying out that park (`follow`'s) is the human's own decision. A pointer that cannot be
     read, or whose stamp is not after the prompt, leaves the hold in place."""
     if req["verb"] not in HOLD_VERBS:
@@ -3678,7 +3786,8 @@ def read_pid_records_checked(skip_special: bool = False) -> tuple[list[tuple[Pat
     the listing and the read is not unread: Claude Code removes it when its process ends. With SKIP_SPECIAL,
     for the snapshot, a record that is not a regular file is not opened and counts as unread. A queued
     request's checks leave it False. With it, a record nested too deep to parse counts as unread too; without
-    it, such a record raises and ends the runner's pass, so no stop rests on a list that leaves it out."""
+    it, such a record raises an error that names it, which refuses the request that asked, so no stop rests
+    on a list that leaves it out."""
     records: list[tuple[Path, object]] = []
     try:
         files = sorted(PID_RECORDS.glob("*.json"))
@@ -3695,9 +3804,9 @@ def read_pid_records_checked(skip_special: bool = False) -> tuple[list[tuple[Pat
             continue
         except (OSError, ValueError):
             complete = False
-        except RecursionError:
+        except RecursionError as exc:
             if not skip_special:
-                raise
+                raise RecursionError(f"the process record {f} cannot be read ({exc})") from exc
             complete = False
     return records, complete
 
@@ -4123,14 +4232,18 @@ def check_snapshot(req: dict, ctx: Pass, path: Path) -> str | None:
     try:
         d = read_snapshot()     # bounded: a FIFO at the snapshot's name never hangs the pass
         taken = int(d["takenAt"])
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, OverflowError):
         return (f"the session snapshot {SNAPSHOT} is not a regular file of at most 16 MiB holding JSON with a "
                 "takenAt that is a whole number; is fleet-canonicals-snapshot running?")
     limit = int(os.environ.get("FLEET_SNAPSHOT_MAX_AGE") or as_int(ctx.cfg, "snapshot-max-age"))
     if ctx.t - taken > limit:
         return (f"the session snapshot is {ctx.t - taken}s old (snapshot-max-age {limit}s); "
                 "is fleet-canonicals-snapshot running?")
-    seat = (d.get("seats") or {}).get(req["name"]) or {}
+    seats = d.get("seats") or {}
+    seat = (seats.get(req["name"]) or {}) if isinstance(seats, dict) else None
+    if not isinstance(seat, dict):
+        return (f"the session snapshot {SNAPSHOT} holds seats of an odd shape, so it says nothing of "
+                f"'{req['name']}'; the next pass of fleet-canonicals-snapshot writes it anew")
     if req["verb"] in STARTING and seat.get("state") == "unknown":
         return (f"'{req['name']}' is UNKNOWN in the session snapshot ({seat.get('why') or 'no reason given'}); "
                 "not starting a seat whose state cannot be read")
@@ -5010,7 +5123,7 @@ def presence_now(t: int, seats: list[str], rows: list[dict], cfg: dict[str, str]
         for sid in dict.fromkeys(ids):
             try:
                 at = last_typed_prompt_at(sid)
-            except OSError:     # nothing wider: a line that may be a prompt and cannot be read ends the pass
+            except OSError:     # nothing wider: a line that may be a prompt and cannot be read refuses every stop
                 unread.add(name)
                 continue
             if at is not None and (best is None or at > best):
@@ -5339,9 +5452,27 @@ def audit_detail(detail, req: dict) -> str:
     return detail[:AUDIT_DETAIL_MAX]
 
 
-def append_audit(entry: dict) -> None:
-    with open(AUDIT, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, sort_keys=True) + "\n")
+def append_audit(entry: dict | None) -> None:
+    """Append ENTRY to the audit; None only asks whether it can be written. The rate limits count from it, so
+    where it cannot be written the pass ends."""
+    try:
+        with open(AUDIT, "a", encoding="utf-8") as fh:
+            if entry is not None:
+                fh.write(json.dumps(entry, sort_keys=True) + "\n")
+    except OSError as exc:
+        raise PassFailed(f"the audit {AUDIT} cannot be written: {error_text(exc)}") from exc
+
+
+def room_for_a_line(fd: int) -> None:
+    """End the pass where a file beside the audit takes no 64 KiB: opening a file succeeds on a full disk. FD is
+    the runner's own lock file, which is left empty."""
+    try:
+        whole = os.write(fd, b"\0" * AUDIT_LINE_MAX) == AUDIT_LINE_MAX
+        os.ftruncate(fd, 0)
+    except OSError as exc:
+        raise PassFailed(f"there is no room for the audit: {error_text(exc)}") from exc
+    if not whole:
+        raise PassFailed("there is no room for the audit")
 
 
 def execute(req: dict, ctx: Pass) -> tuple[str, str]:
@@ -5370,6 +5501,39 @@ def execute(req: dict, ctx: Pass) -> tuple[str, str]:
     return ("done" if rc == 0 else "failed"), f"fleet-canonicals {req['verb']} {req['name']} exited {rc}\n{out}{note}"
 
 
+def unjudged(why: str, path: Path) -> str:
+    """A refusal's text for an error in the judging of the request in PATH, before any verb ran."""
+    return (f"{why} (judging {path}). Nothing was run. Mend what the error names, then ask again")
+
+
+def begun(why: str, claimed: Path) -> str:
+    """The text for an error in the running of a claimed request. Its marker stays, so nothing else is done
+    to that seat before a person has looked, as with a runner that died mid-verb."""
+    return (f"the verb's run failed: {why}. It may have begun, and it is not run again. Its marker {claimed} stays, "
+            "and requests for the same name are refused while it does: look at `fleet-canonicals status`, then "
+            "remove it by hand")
+
+
+def write_result(path: Path, result: dict) -> None:
+    """Write RESULT, or, where a field that a seat wrote stops it, the same with each field cut."""
+    try:
+        write_atomic(path, result)
+    except OSError:
+        raise
+    except Exception:       # noqa: BLE001 -- a value nested past the limit, say
+        write_atomic(path, {k: audit_field(v, AUDIT_DETAIL_MAX) for k, v in result.items()})
+
+
+def serve_or_leave(path: Path, ctx: Pass) -> None:
+    """serve_one, with an error that escapes it kept to this request. The request stays as it is: queued, so
+    the next pass tries it, or claimed, so that nothing runs it again. The pass says so at its end."""
+    try:
+        serve_one(path, ctx)
+    except Exception as exc:    # noqa: BLE001 -- one request never holds the ones behind it
+        pass_on_shared(exc)
+        ctx.unrecorded.append(f"{path} was left as it is: {error_text(exc)}")
+
+
 def serve_one(path: Path, ctx: Pass) -> None:
     rid = path.name[: -len(".request.json")]
     req = read_request(path)
@@ -5379,7 +5543,11 @@ def serve_one(path: Path, ctx: Pass) -> None:
         check, detail, req = "shape", "malformed: not a JSON object", {}
     else:
         for cname, fn in CHECKS:
-            why = fn(req, ctx, path)
+            try:
+                why = fn(req, ctx, path)
+            except Exception as exc:    # noqa: BLE001 -- what cannot be judged is refused, and holds no other request
+                pass_on_shared(exc)
+                why = unjudged(f"the check failed: {error_text(exc)}", path)
             if why:
                 check, detail = cname, why
                 break
@@ -5392,13 +5560,40 @@ def serve_one(path: Path, ctx: Pass) -> None:
     served = path.parent / f"{rid}.served.json"
     claimed = path.parent / f"{rid}.running.json"
     try:
-        os.replace(path, served if check else claimed)
+        if not check:
+            try:
+                os.replace(path, claimed)
+            except FileNotFoundError:
+                raise
+            except OSError as exc:
+                pass_on_shared(exc)
+                check, detail = "claim", unjudged(f"it cannot be marked running: {error_text(exc)}", path)
+        if check:
+            try:
+                os.replace(path, served)
+            except IsADirectoryError:   # a folder at that name must not keep a refused request in the queue
+                os.replace(path, path.parent / f"{rid}.{secrets.token_hex(4)}.served.json")
     except FileNotFoundError:
         print(f"{'withdrawn':<8} {rid} -- cancelled before the runner claimed it", flush=True)
         return
     if not check:
-        outcome, detail = execute(req, ctx)
-        os.replace(claimed, served)
+        stopped: Exception | None = None
+        try:
+            outcome, detail = execute(req, ctx)
+        except CannotStart:     # nothing has begun, so the request goes back to the queue and the pass ends
+            os.replace(claimed, path)
+            raise
+        except Exception as exc:    # noqa: BLE001 -- recorded below, whatever it was; then the pass goes on or ends
+            stopped = exc
+            ctx.refresh_listing()
+            outcome, detail = "failed", begun(error_text(exc), claimed)
+            if req.get("message"):
+                detail += "\nthe message may NOT have been delivered"
+        else:
+            try:
+                os.replace(claimed, served)
+            except OSError as exc:      # the verb ran, so its result and its audit line are still written
+                ctx.unrecorded.append(f"{claimed} cannot be marked served: {error_text(exc)}")
         if req.get("_stops"):
             # Last, so that `follow`, which prints a done result's last lines, shows it.
             detail = f"{detail.rstrip()}\nThe queue lets `down` through: {req['_stops']}"
@@ -5438,7 +5633,10 @@ def serve_one(path: Path, ctx: Pass) -> None:
     if check and req.get("message"):
         detail += f" (the message was NOT delivered: the request was refused by the {check} check)"
     result["detail" if check else "output"] = detail
-    write_atomic(path.parent / f"{rid}.result.json", result)
+    try:
+        write_result(path.parent / f"{rid}.result.json", result)
+    except Exception as exc:    # noqa: BLE001 -- the audit line below is written whatever the folder allows
+        ctx.unrecorded.append(f"the result of {rid} ({outcome}) cannot be written: {error_text(exc)}")
     # Every free-text field copied from the request is cut to AUDIT_FIELD_MAX (audit_field), served or
     # refused, and a refusal's detail is cut around them (audit_detail), so no line a seat's request
     # makes is long. The id and the name are never cut: intake refuses one over IDENT_MAX, and that
@@ -5464,8 +5662,10 @@ def serve_one(path: Path, ctx: Pass) -> None:
         entry["human_ok"] = result["human_ok"]
     append_audit(entry)
     ctx.audit.append(entry)
-    who = f"{req.get('verb')} {req.get('name')} (from {req.get('requester')})"
+    who = f"{entry['verb']} {entry['name']} (from {entry['requester']})"
     print(f"{outcome:<8} {who}" + (f" -- {check}: {detail}" if check else ""), flush=True)
+    if not check and stopped is not None:
+        pass_on_shared(stopped)
 
 
 def wait_one(folder: Path, rid: str, req: dict, check: str, detail: str) -> None:
@@ -5584,7 +5784,8 @@ def watch_snapshot(t: int, gap: float = SNAPSHOT_SIGHT_GAP):
 def finish_alert(started) -> None:
     """Wait for the hook watch_snapshot started, to its limit. One that fails is left to a later pass. So
     is one that does not finish, once it is ended with what it started: it may have sent, so an outage
-    may alert twice."""
+    may alert twice. An exit of 3 is told: no phone alert went out, and the hook tried the notice on this
+    machine's screen, which a later pass would only repeat."""
     if started is None:
         return
     proc, mark, deadline = started
@@ -5597,7 +5798,10 @@ def finish_alert(started) -> None:
         print(f"snapshot-watch: the alert hook did not finish in {ALERT_SECONDS}s and was ended", flush=True)
         write_mark(mark)
         return
-    if status:
+    if status == 3:
+        print("snapshot-watch: no phone alert went out; the alert hook tried the notice on this machine's screen",
+              flush=True)
+    elif status:
         print(f"snapshot-watch: the alert hook failed (exit {status})", flush=True)
         write_mark(mark)
 
@@ -5630,12 +5834,24 @@ def serve_queue() -> None:
         except OSError:
             print("serve-requests: another runner is serving the queue; leaving it to that one")
             return
-        record_unrecorded_cancels()
+        withdrawals = record_unrecorded_cancels()
         ctx = Pass(config())
-        for path, _ in ctx.snapshot:
-            if path.exists():
-                serve_one(path, ctx)
-        prune(now())
+        ctx.unrecorded += withdrawals
+        ended = "the queue was served"
+        try:
+            if ctx.snapshot:        # no verb runs where its line could not be written
+                append_audit(None)
+                room_for_a_line(lock.fileno())
+            for path, _ in ctx.snapshot:
+                if path.exists():
+                    serve_or_leave(path, ctx)
+            prune(now())
+        except PassFailed as exc:
+            if not ctx.unrecorded:
+                raise
+            ended = f"the pass ended early ({exc})"
+        if ctx.unrecorded:      # said by the exit too, so that a watch on the runner sees it
+            raise PassFailed(f"{ended}, and: " + "; ".join(ctx.unrecorded))
 
 
 def cmd_serve(argv: list[str]) -> int:

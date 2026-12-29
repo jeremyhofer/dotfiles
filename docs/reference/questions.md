@@ -94,7 +94,7 @@ stops the apply with the live config untouched:
 | landing on `main` | every suite |
 | before each apply | the fast suites and the critical slow ones. A failure refuses the apply |
 | after each apply | the other slow suites, uncached, in the background. A failure raises an alert |
-| nightly, where enabled | every suite uncached, plus mutation tests and an audit of each suite's declared inputs |
+| nightly, where enabled | on the commit last applied there: every suite uncached, plus mutation tests and an audit of each suite's declared inputs |
 
 Nx replays a suite from its cache when none of the files the suite reads has changed, so an apply
 runs only what a change can break. On 2026-12-02, an apply of a small change on my Linux workstation

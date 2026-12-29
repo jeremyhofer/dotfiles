@@ -32,14 +32,15 @@ opens its `config` and `hooks/`.
 nested worktree directly, and worktrunk (`wt`) handles it with its defaults.
 
 **What it costs.** The checkout is load-bearing: deleting or re-cloning `<repo>/` takes every nested
-worktree with it, uncommitted work and unpushed branches included, so remove worktrees with
-`wt remove` and never by deleting a directory. And the worktree directory (`.worktrees/`, or
-`.claude/worktrees/` with the flag on) must be ignored, in the repository's own `.gitignore`: a tool
+worktree with it, uncommitted work and unpushed branches included. So never delete the checkout's or
+a worktree's directory by hand. A finished worktree stays until the base has a safe removal: a removal
+command can start a program that the repository names. And the worktree directory (`.worktrees/`, or
+`.claude/worktrees/` with the flag on) must be ignored, in the repository's own `.gitignore`. A tool
 that walks the tree (Nx, prettier, eslint, `rg`) otherwise meets a second copy of the repository. Nx
 in particular fails to load its plugins with an un-ignored nested worktree present.
 
-The skill `working-in-worktrees` covers the day-to-day: where to stand to create, land and remove a
-worktree, and how sessions and people share one clone.
+The skill `working-in-worktrees` covers the day-to-day: where to stand to create and land a
+worktree, and how to finish with one. It also says how sessions and people share one clone.
 
 ## Where the worktrees go
 

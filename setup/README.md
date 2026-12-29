@@ -24,6 +24,7 @@ overwrites it).
 | `setup/scaffold-overlay <dir>` | Create a brand-new overlay source skeleton (self-documented) to fill in. From a checkout that is not `~/.local/share/chezmoi`, set `SKEL=<checkout>/overlay-skeleton`. |
 | `setup/overlay-doctor` | **Compliance audit**: checks an overlay has every required Tier-B (private-vocab) + Tier-C (domain) piece present and filled; fail-loud, read-only. Runnable from the base checkout alone. For a layer that is not at `~/.local/share/chezmoi-overlay`, set `OVERLAY_SRC=<dir>`. |
 | `setup/skill-page-check [checkout]` | **Skill page limit**: refuses a `SKILL.md` over 14,000 bytes, or over its own figure in the checkout's `.skill-page-limits`, a list that only shrinks. Read-only. |
+| `setup/external-pins check` | Says which pinned third-party archive (`.chezmoidata.yaml`) has a newer version. Every apply runs it. `bump <name>` moves a pin: it writes the version, a commit's date and the archive's checksum, and prints the page to read before you commit. |
 | `setup/adopt-audit` | **Pre-apply safety check**: for every path an apply would write, flags any *differing* file already deployed there that isn't yet in source (base or overlay). It also passes `~/.dotlocal/claude/settings-declared` as it was after the overlay's last apply. It refuses where `chezmoi status` or `managed` fails. Non-zero exit = capture or repair first. |
 | `setup/chezmoi-safe-apply` | **Guarded apply**: runs `adopt-audit` as a gate, backs up every would-change file, shows the diff, asks to confirm, then applies base then overlay. Then it checks that the Claude settings hold what the overlay declares. |
 | `setup/brew-inventory` | Snapshot installed Homebrew formulae/casks (to seed a Brewfile). |
@@ -41,8 +42,8 @@ checkout **before** anything is applied (they're plain scripts here on purpose).
   via the standard public methods.
 - **`false`** — does **not** install them. If missing, it stops and tells you to install CLT + Homebrew **via the
   managed/bespoke method for that machine**, then re-run. (Managed machines install these their own way; bootstrap
-  only verifies they're present.) On a new managed machine, write the file with `[data]` and
-  `installFoundation = false` before the first run; `chezmoi init` keeps the value.
+  only verifies they're present.) On a new managed machine, write the file yourself, from a
+  terminal, with `[data]` and `installFoundation = false` before the first run; `chezmoi init` keeps the value.
 
 ## The ordered flow
 
@@ -86,8 +87,10 @@ An overlay created earlier can lack pieces added since. Bring it current without
    `chezmoi --source <overlay> … add`/commit it. Never copy another domain's private values.
 4. **Re-run** `overlay-doctor` until it reports `compliant`.
 
-The leak-guard ships in the base and is off until a domain supplies its own pattern files; the
-overlay skeleton's README shows how. `overlay-doctor` reports it as Tier H, never as required.
+The leak-guard ships in the base and passes everything until a domain supplies its own pattern files; the
+overlay skeleton's README shows how. `overlay-doctor` fails without them, unless the layer leaves that check
+out with a reason. It is one of four such checks: `docs/reference/private-layer.md`, "The checks every layer
+gets". `login-places` and `outside-denies`, in this folder, are the lists that two of them read, to copy from.
 
 ## Safety guarantees
 

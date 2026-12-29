@@ -1,0 +1,23 @@
+# The denies that keep a Claude Code session from sending or deleting mail, and from starting work on
+# another machine. A list to copy: put each rule in `permissions.deny` of the private layer's
+# dot_dotlocal/claude/settings-declared. The base denies none of them itself, since the layer decides.
+# `setup/overlay-doctor` names each one that the layer's settings lack (the check sending-and-running).
+#
+# One line each: the rule, a tab, what it stops. Claude Code gives no warning for a rule that names no
+# tool, so copy it exactly. In an MCP tool's name `*` stands for any characters: a second account's server
+# has a name of its own. Nobody has yet seen such a pattern refuse a call. So for each rule with a `*`, also
+# put the exact name for each account's server. A rule of the layer's own with a `*`, such as `Remote*`,
+# never counts for a listed one. The names: `mcp__claude_ai_Gmail__send_message`, and the same with the
+# server's own name for a second account. The doctor asks for both. To leave one rule out on purpose, write a
+# line for it in the layer's CHECKS-LEFT-OUT. tests/test-overlay-checks.py keeps the skeleton's fragment the same as this list.
+mcp__claude_ai_Gmail*__send_message	sends a mail
+mcp__claude_ai_Gmail*__forward	sends a mail on
+mcp__claude_ai_Gmail*__reply	answers a mail
+mcp__claude_ai_Gmail*__trash_message	deletes a mail
+mcp__claude_ai_Gmail*__trash_thread	deletes a conversation
+mcp__claude_ai_Gmail*__delete_draft	deletes a draft
+mcp__claude_ai_Gmail*__apply_sensitive_message_label	puts a mail in Trash or Spam
+mcp__claude_ai_Gmail*__apply_sensitive_thread_label	puts a conversation in Trash or Spam
+mcp__claude_ai_Google_Calendar*__delete_event	deletes a calendar event, and may mail its guests
+RemoteTrigger	makes, changes or starts a cloud task
+Agent(isolation:remote)	starts an agent on another machine

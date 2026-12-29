@@ -51,8 +51,8 @@
     event = prepare-commit-msg
 [hook "secret-scan"]
     # Refuses a commit whose staged changes contain a plaintext secret, in every repository: a floor
-    # of gitleaks' default rules no repository config can weaken, then the repository's own
-    # .gitleaks.toml. Refuses when gitleaks is missing. Like every configured hook, it needs git
+    # of gitleaks' default rules and the base's own, which no repository config can weaken, then the
+    # repository's own .gitleaks.toml. Refuses when gitleaks is missing. Like every configured hook, it needs git
     # 2.54+, and older git skips it silently, so an old git means no scan at all.
     command = sh "$HOME/.local/bin/git-secret-scan"
     event = pre-commit
@@ -111,7 +111,7 @@
 	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/git-conflict-markers\" pre-push
 	event = pre-push
 # Refuses a commit that stages a file over the repository's size limit (500 KB; `.large-files` at the
-# repository root changes it or allows a path), and one whose added lines hold a common misspelling
+# repository root changes it or allows a path) or a new empty file that a sandbox left, and one whose added lines hold a common misspelling
 # (codespell's default dictionaries, settings from the repository's own `.codespellrc`). Both apply
 # only where us-spelling-lint does: a repository the fleet manifest lists and does not tag
 # `upstream`, and never on a machine with no manifest. Basic Python tools, run through hook-launcher.

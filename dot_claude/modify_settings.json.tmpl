@@ -101,13 +101,17 @@
 # transcripts, and a resume loads one: a line forged there would reach the resumed session as a
 # prompt the person typed. The base's rule names .jsonl files only, and leaves a project's memory
 # folder there as it was. A domain's fragment may deny more, up to the whole folder.
-# Every session is denied writes into ~/.cache/yay, ~/.cache/mise/python/pyenv and
-# ~/.cache/pre-commit, by a command or a file tool: yay, mise and pre-commit later run what those
-# folders hold, outside every sandbox, and the base grants every session ~/.cache. They are three of
-# the folders there with such content. Claude Code adds an Edit deny to the sandbox's denyWrite too.
+# Every session is denied writes into ~/.cache/yay, ~/.cache/mise/python/pyenv, ~/.cache/pre-commit and
+# ~/.cache/chezmoi, by a command or a file tool: yay, mise and pre-commit later run what those
+# folders hold, and an apply installs shell code from chezmoi's, all outside every sandbox, and the base
+# grants every session ~/.cache. They are four of the folders there with such content. Claude Code adds an Edit deny to the sandbox's denyWrite too.
 # Each folder has two rules: `/**` for what it holds, and the bare path for the name itself, which
 # `/**` leaves out of a file tool's match. run_after_create-sandbox-deny-dirs.sh.tmpl makes the
 # folders.
+# chezmoi's rule names the whole folder and not only `external`, where the downloads are: a command
+# could rename the folder above `external` and make a new one. On Linux the folder above chezmoi's is a mount
+# of the sandbox, which can't be renamed. On macOS that rename isn't measured. `chezmoi diff` and `status`
+# need no write there, except to fetch an archive that is not in it yet (docs/reference/sandbox-grants.md).
 # A rule on pyenv does not cover the folders above it. tests/test-cache-deny-rename.py measures
 # whether a command can rename one and make a new pyenv at the old path.
 # pre-commit writes to its folder itself, so ~/.zshenv gives a sandboxed command a hook folder of its
@@ -116,6 +120,22 @@
 # Every session's file tools are denied this settings file and the sandbox lock's state folder (THE WAY
 # BACK), so none can change what the way back leaves behind. These are Edit rules only: Claude Code
 # matches no Write(path) rule, and Edit(path) covers the Write tool.
+# Every session's file tools are also denied files that a shell, a hook, git, ssh, Claude Code, mise,
+# chezmoi, a unit or a login reads or runs at its start, outside every sandbox: ~/.zshenv, ~/.local/bin,
+# ~/.local/libexec, ~/.claude/hooks and the rest of the list. One changed file there would run a
+# session's code outside the sandbox. A command could not write them before either, since no grant covers
+# them. Of ~/.dotlocal only the parts that run are listed: sessions read the private halves of the skills
+# there, and an Edit rule can refuse a command that only reads. tests/test-start-rows.py checks that a
+# rule covers each program that the base's units, LaunchAgents and hook commands start from the home folder,
+# and each home folder on the PATH that those units and LaunchAgents set.
+# Every session's file tools are denied ~/.local/state/dotfiles too, by the bare path and `/**`. Its apply
+# ledger names the commit whose suites the nightly run starts outside every sandbox, so a changed line there
+# would pick another commit of the checkout. No grant lets a sandboxed command write the folder. A command
+# outside a sandbox is bound by neither.
+# THE LIST IS NOT COMPLETE. Left open: ~/.claude/skills and ~/.claude/agents, on purpose; the files of a
+# SUBFOLDER of a repository from which Claude Code starts programs; and, for a repository's files, every
+# session that is no seat. docs/reference/sandbox-grants.md, "What stays open", has the rest. The files
+# of a repository come from fleet-canonicals (START_FILES there).
 # The fragment's deny list is joined after the base's, a rule both declare kept once, and
 # the join replaces the live list as any declared array does. A fragment that declares no deny list
 # gets the base's rules followed by the live list's, so a machine whose fragment declares none keeps
@@ -145,9 +165,14 @@
 # bubblewrap sandbox, whose / reads as owned by uid 65534. The cost is a project graph built per
 # command, with no daemon to cache it. A terminal's Nx is untouched: this env reaches sessions only.
 #
+# env.NX_SKIP_NATIVE_FILE_CACHE=true IS DECLARED too, so Nx loads its compiled file from the checkout.
+# Without it, Nx copies that file (about 27 MiB) to /tmp/.nx, one copy for each checkout, and many
+# worktrees fill /tmp. Inside a sandbox, where /tmp/.nx is read-only, each Nx command in a new
+# worktree warns instead that it could not copy. wt-bootstrap gives its installs the same.
+#
 # RETIRED ENV KEYS. The merge can only add, so a key dropped from this block stays in every live
 # file an earlier apply wrote. `retired_env` below names each such key once, and the merge removes
-# it from the live env: NX_SOCKET_DIR, replaced by the two keys above. The fragment may name its own
+# it from the live env: NX_SOCKET_DIR, replaced by NX_DAEMON and NX_ISOLATE_PLUGINS. The fragment may name its own
 # in "retiredEnv", for a key it once declared and has dropped. A retired key that any layer still
 # declares (the base or the fragment) is kept with its declared value: retiring is
 # cleanup of keys nothing declares, so a fragment cannot strip the base's own env.
@@ -270,7 +295,8 @@ base=$(cat <<EOF
   "env": {
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000",
     "NX_DAEMON": "false",
-    "NX_ISOLATE_PLUGINS": "false"
+    "NX_ISOLATE_PLUGINS": "false",
+    "NX_SKIP_NATIVE_FILE_CACHE": "true"
   },
   "enableArtifact": false,
   "permissions": {
@@ -282,9 +308,51 @@ base=$(cat <<EOF
       "Edit(~/.cache/mise/python/pyenv/**)",
       "Edit(~/.cache/pre-commit)",
       "Edit(~/.cache/pre-commit/**)",
+      "Edit(~/.cache/chezmoi)",
+      "Edit(~/.cache/chezmoi/**)",
       "Edit(~/.claude/settings.json)",
       "Edit(~/.local/state/sandbox-lock)",
-      "Edit(~/.local/state/sandbox-lock/**)"
+      "Edit(~/.local/state/sandbox-lock/**)",
+      "Edit(~/.zshenv)",
+      "Edit(~/.zshrc)",
+      "Edit(~/.dotlocal/zshenv)",
+      "Edit(~/.dotlocal/zshrc)",
+      "Edit(~/.dotlocal/claude/**)",
+      "Edit(~/.dotlocal/hooks/**)",
+      "Edit(~/.claude/shell-snapshots/**)",
+      "Edit(~/.claude/session-env/**)",
+      "Edit(~/.claude/rm-guard/**)",
+      "Edit(~/.claude/hooks/**)",
+      "Edit(~/.claude/statusline-command.sh)",
+      "Edit(~/.claude/plugins/**)",
+      "Edit(~/.config/chezmoi/**)",
+      "Edit(~/.local/bin/**)",
+      "Edit(~/.local/share/mise/**)",
+      "Edit(~/.config/mise/**)",
+      "Edit(~/.oh-my-zsh/**)",
+      "Edit(~/.local/state/oh-my-zsh/**)",
+      "Edit(~/.local/state/dotfiles)",
+      "Edit(~/.local/state/dotfiles/**)",
+      "Edit(~/.config/systemd/user/**)",
+      "Edit(~/Library/LaunchAgents/**)",
+      "Edit(~/.local/libexec/**)",
+      "Edit(~/.local/share/claude/versions/**)",
+      "Edit(~/.local/share/git-secret-scan/**)",
+      "Edit(~/.local/share/uv-tools/**)",
+      "Edit(~/.local/share/pipx/**)",
+      "Edit(~/.claude.json)",
+      "Edit(~/.claude/.config.json)",
+      "Edit(~/.gitconfig)",
+      "Edit(~/.dotlocal/gitconfig)",
+      "Edit(~/.zprofile)",
+      "Edit(~/.dotlocal/zprofile)",
+      "Edit(~/.ssh/config)",
+      "Edit(~/.dotlocal/ssh/config)",
+      "Edit(~/.config/autostart/**)",
+      "Edit(~/.config/environment.d/**)",
+      "Edit(~/.config/sway/**)",
+      "Edit(~/.config/i3/**)",
+      "Edit(~/.local/share/fnm/**)"
     ]
   },
   "skipWorkflowUsageWarning": true,
@@ -630,6 +698,14 @@ culprits() {
 # The fragment's merge, or else the merge without it (header, NO FRAGMENT CAN STOP THE MERGE).
 out=''; why=''
 if [ -f "$frag_path" ]; then
+  # A fragment may ask fleet-decl for a fact of the fleet record, by $FLEET_DECL_CMD or its name. A first
+  # install writes this file before ~/.local/bin, so the source's own copy answers while none is
+  # installed. An installed one wins over it, also where ~/.local/bin is not on PATH yet.
+  if [ -z "${FLEET_DECL_CMD:-}" ] && ! command -v fleet-decl >/dev/null 2>&1; then
+    for decl in "$HOME/.local/bin/fleet-decl" {{ joinPath .chezmoi.sourceDir "private_dot_local/bin/executable_fleet-decl" | replace "'" "'\\''" | squote }}; do
+      if [ -x "$decl" ]; then export FLEET_DECL_CMD="$decl"; break; fi
+    done
+  fi
   out=$(bash "$frag_path" 2>/dev/null) || out=''
   if read_fragment "$out"; then
     run_merge 2>/dev/null       # jq's own error would say nothing a person can act on

@@ -22,6 +22,8 @@ machine whose sandbox could not reach the session service, every other session r
   Control, the declared model, context, a new scratch root). It closes the older rows once the copy
   is seen. It exits nonzero when it leaves an old session running or keeps an old row. A woken seat that was working in a git worktree enters it again with the
   `EnterWorktree` tool's `path` argument; the wake restores the recording directory, not the tool's worktree state.
+- A seat with `canonicalMcpConfig` in the fleet record is never woken in place: `resume` refuses it and
+  names `up` or `refresh`.
 - The scratch directories each launch creates are removed by `down`, `refresh` and `dedupe`; where
   no cleanup hook runs, `fleet-canonicals clean` sweeps the ones whose session is gone (run
   `--dry-run` first; it keeps anything it cannot prove orphaned).

@@ -71,6 +71,8 @@ val "$out" '.sandbox.filesystem.allowWrite[]' | grep -qx '~/.local/state/disk-au
 # refuses every socket directory inside a sandbox (skill working-with-nx)
 [ "$(val "$out" '.env.NX_DAEMON')" = "false" ] && [ "$(val "$out" '.env.NX_ISOLATE_PLUGINS')" = "false" ] \
   || { echo "FAIL: base must set env.NX_DAEMON and env.NX_ISOLATE_PLUGINS to false"; fail=1; }
+[ "$(val "$out" '.env.NX_SKIP_NATIVE_FILE_CACHE')" = "true" ] \
+  || { echo "FAIL: base must set env.NX_SKIP_NATIVE_FILE_CACHE to true"; fail=1; }
 [ "$(val "$out" '.env.NX_SOCKET_DIR')" = "null" ] || { echo "FAIL: base must not set env.NX_SOCKET_DIR"; fail=1; }
 # ...merged into the live env, never replacing it; and a RETIRED key that an earlier apply wrote is
 # removed, since the merge alone only adds and the stale value would stay on every applied machine
@@ -80,7 +82,7 @@ out=$(run '{"env":{"KEEP_ME":"1","NX_SOCKET_DIR":"/old/s"}}' "$TMP/absent")
 [ "$(val "$out" '.env.NX_SOCKET_DIR')" = "null" ] || { echo "FAIL: a live env.NX_SOCKET_DIR must be retired"; fail=1; }
 # A live file with no env at all still gets the base's, and a retired key never appears.
 out=$(run '{"editorMode":"vim"}' "$TMP/absent")
-[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,NX_DAEMON,NX_ISOLATE_PLUGINS" ] \
+[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,NX_DAEMON,NX_ISOLATE_PLUGINS,NX_SKIP_NATIVE_FILE_CACHE" ] \
   || { echo "FAIL: a live file without env gets exactly the base env: $(val "$out" '.env')"; fail=1; }
 
 # B) the fragment's declared block wins over the base; live-only keys survive; model is untouched
@@ -387,7 +389,7 @@ JSON
 EOF
 live='{"env":{"OLD_A":"1","OLD_B":"x","KEEP_ME":"1","NX_DAEMON":"true"}}'
 out=$(run "$live" "$renv_frag")
-[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,KEEP_ME,NX_DAEMON,NX_ISOLATE_PLUGINS,STILL_DECLARED" ] \
+[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,KEEP_ME,NX_DAEMON,NX_ISOLATE_PLUGINS,NX_SKIP_NATIVE_FILE_CACHE,STILL_DECLARED" ] \
   || { echo "FAIL: retiredEnv must remove exactly the stale keys no layer declares: $(val "$out" '.env')"; fail=1; }
 [ "$(val "$out" '.env.NX_DAEMON')" = "false" ] && [ "$(val "$out" '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = "400000" ] \
   || { echo "FAIL: a retired key that a layer declares keeps its declared value: $(val "$out" '.env')"; fail=1; }
@@ -444,15 +446,27 @@ out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | HOME=
 # L) permissions.deny: the base declares that no session's file tools write a transcript under
 # ~/.claude/projects (a forged line there would reach a resumed session as a typed prompt); a
 # session's memory folder there stays writable, so every base rule under that folder names .jsonl
-# files only. It then denies three cache folders, and the settings file and the sandbox lock's state
-# (tests/test-sandbox-lock.py); $base_deny is the base's list in its order. The fragment's deny
+# files only. It then denies four cache folders, the settings file and the sandbox lock's state
+# (tests/test-sandbox-lock.py), and what starts outside the sandbox and the apply ledger's folder
+# (tests/test-cache-denies.py, on both systems); $base_deny is the base's list in its order. The fragment's deny
 # list is JOINED after the base's, a rule both declare kept once, and the join replaces the live
 # list, as the grant arrays do. A fragment that declares no deny list leaves the base's rules in
 # place and keeps the live list's rules after them, so a machine whose fragment declares none loses
 # no rule it held before. A second apply changes nothing.
 transcripts='Edit(~/.claude/projects/**/*.jsonl)'
 # every base rule, as the list reads in JSON (test-cache-denies.py says why the cache folders are there)
-base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\",\"Edit(~/.cache/pre-commit)\",\"Edit(~/.cache/pre-commit/**)\",\"Edit(~/.claude/settings.json)\",\"Edit(~/.local/state/sandbox-lock)\",\"Edit(~/.local/state/sandbox-lock/**)\""
+base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\",\"Edit(~/.cache/pre-commit)\",\"Edit(~/.cache/pre-commit/**)\",\"Edit(~/.cache/chezmoi)\",\"Edit(~/.cache/chezmoi/**)\",\"Edit(~/.claude/settings.json)\",\"Edit(~/.local/state/sandbox-lock)\",\"Edit(~/.local/state/sandbox-lock/**)\""
+for p in '.zshenv' '.zshrc' '.dotlocal/zshenv' '.dotlocal/zshrc' \
+         '.dotlocal/claude/**' '.dotlocal/hooks/**' '.claude/shell-snapshots/**' '.claude/session-env/**' \
+         '.claude/rm-guard/**' '.claude/hooks/**' '.claude/statusline-command.sh' '.claude/plugins/**' \
+         '.config/chezmoi/**' '.local/bin/**' '.local/share/mise/**' '.config/mise/**' \
+         '.oh-my-zsh/**' '.local/state/oh-my-zsh/**' '.local/state/dotfiles' '.local/state/dotfiles/**' '.config/systemd/user/**' 'Library/LaunchAgents/**' \
+         '.local/libexec/**' '.local/share/claude/versions/**' '.local/share/git-secret-scan/**' \
+         '.local/share/uv-tools/**' '.local/share/pipx/**' '.claude.json' '.claude/.config.json' \
+         '.gitconfig' '.dotlocal/gitconfig' '.zprofile' '.dotlocal/zprofile' '.ssh/config' \
+         '.dotlocal/ssh/config' '.config/autostart/**' '.config/environment.d/**' '.config/sway/**' '.config/i3/**' '.local/share/fnm/**'; do
+  base_deny="$base_deny,\"Edit(~/$p)\""
+done
 out=$(run '' "$TMP/absent")
 [ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[$base_deny]" ] \
   || { echo "FAIL: with no fragment the base must deny the file tools the transcripts: $(printf '%s' "$out" | jq -c '.permissions')"; fail=1; }

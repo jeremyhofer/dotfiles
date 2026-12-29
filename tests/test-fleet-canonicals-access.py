@@ -165,6 +165,70 @@ def test_a_written_repository_has_its_git_hooks_and_config_refused_both_ways(rw,
     chk(rule in got["deny"], "the file tools are denied %s" % p, "deny: %s" % got["deny"])
 
 
+@pytest.mark.parametrize("macos", [False, True])
+def test_the_repository_a_seat_starts_in_has_its_git_hooks_and_config_refused(rw, macos):
+    # `site` is the writer seat's; the coordinating seat starts inside it and may write it.
+    site = rw.T / "site"
+    hooks, config = str(site / ".git" / "hooks"), str(site / ".git" / "config")
+    tool = platform_tool(rw, macos)
+    for there in (True, False):
+        if not there:
+            shutil.rmtree(hooks)
+        rw.launchlog.write_text("")
+        r = rw.run("up", "coord-canonical", tool=tool)
+        chk(r.rc == 0 and "--settings " in rw.launches(), "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+        got = lists(settings_of(rw.launches()))
+        for p, tree in ((hooks, True), (config, False)):
+            chk(edit_rule(p, tree=tree) in got["deny"], "the file tools are denied %s" % p, "deny: %s" % got["deny"])
+        chk(config in got["refuseSandbox"], "denyWrite names the config", "denyWrite: %s" % got["refuseSandbox"])
+        chk((hooks in got["refuseSandbox"]) == there, "denyWrite names the hooks only where they exist",
+            "exists=%s, denyWrite: %s" % (there, got["refuseSandbox"]))
+        chk(str(site) not in got["refuseSandbox"], "the repository itself stays writable", str(got["refuseSandbox"]))
+        rw.run("down", "coord-canonical", tool=tool)
+
+
+# The files from which Claude Code starts programs when a session starts in the folder that holds them.
+START_FILES = (".claude/settings.json", ".claude/settings.local.json", ".mcp.json")
+
+
+# Every folder where a seat meets such a file: a repository it writes, its launch directory, and the
+# repository that holds its launch directory. The coordinating seat writes no repository of its own.
+@pytest.mark.parametrize("seat,folder", [
+    ("writer-canonical", "site"), ("writer-canonical", "writer"),
+    ("keeper-canonical", "docs"), ("keeper-canonical", "keeper"),
+    ("coord-canonical", "site"), ("coord-canonical", "site/sub")])
+@pytest.mark.parametrize("macos", [False, True])
+def test_the_file_tools_are_refused_the_files_claude_code_starts_programs_from(rw, seat, folder, macos):
+    paths = [rw.T / folder / what for what in START_FILES]
+    rules = [edit_rule(str(p), tree=False) for p in paths]
+    tool = platform_tool(rw, macos)
+    chk(not any(p.exists() for p in paths), "none of the files exists yet", "the fixture holds one: %s" % paths)
+    rw.launchlog.write_text("")
+    r = rw.run("up", seat, tool=tool)
+    chk(r.rc == 0 and "--settings " in rw.launches(), "%s starts" % seat, "up (rc=%s): %s" % (r.rc, r.out))
+    deny = lists(settings_of(rw.launches()))["deny"]
+    chk([x for x in rules if x not in deny] == [], "the file tools are denied each file of %s" % folder, "deny: %s" % deny)
+    (rw.T / folder / ".claude").mkdir(exist_ok=True)
+    for p in paths:
+        p.write_text("{}")
+    a = rw.run("access", seat, tool=tool)
+    chk(a.rc == 0 and [x for x in rules if x not in a.out] == [], "`access` prints each rule, for files that exist too",
+        "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_a_launch_directory_no_seat_claims_has_its_start_files_refused_to_its_repository_root(rw):
+    # `depot` is a repository that no seat's canonicalWrites lists; the coordinating seat starts inside it.
+    reach_record(rw, {**CLAIMS, "coord-canonical": ("coord", "depot/sub", [], [])})
+    subprocess.run(["git", "-C", str(rw.T / "depot"), "init", "-q"], check=True, env=rw.env, capture_output=True)
+    r, s = launch(rw, "coord-canonical")
+    chk(r.rc == 0 and s is not None, "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+    got = lists(s)
+    for folder in ("depot", "depot/sub"):
+        for what in START_FILES:
+            rule = edit_rule(str(rw.T / folder / what), tree=False)
+            chk(rule in got["deny"], "the file tools are denied %s/%s" % (folder, what), "deny: %s" % got["deny"])
+
+
 @pytest.mark.parametrize("seat", ["writer-canonical", "keeper-canonical", "coord-canonical"])
 def test_every_folder_the_record_gives_another_seat_is_refused_both_ways(rw, seat):
     r, s = launch(rw, seat)
@@ -221,8 +285,11 @@ def test_the_repository_holding_the_launch_directory_is_never_refused(rw):
     site = str(rw.T / "site")
     chk(site not in got["refuseSandbox"] and edit_rule(site) not in got["deny"],
         "the coordinating seat is not refused the repository it starts in", "site is refused: %s %s" % (got["refuseSandbox"], got["deny"]))
-    chk(all(not d.startswith(edit_rule(site)[:-3]) or ".git" in d for d in got["deny"]),
-        "nothing else under that repository is refused", "deny: %s" % got["deny"])
+    start = [edit_rule("%s/%s" % (d, f), tree=False) for d in (site, site + "/sub") for f in START_FILES]
+    git = [edit_rule(site + "/.git/hooks"), edit_rule(site + "/.git/config", tree=False)]
+    chk(all(not d.startswith(edit_rule(site)[:-3]) or d in start + git for d in got["deny"]),
+        "nothing under that repository is refused but its git settings and the files Claude Code starts programs from",
+        "deny: %s" % got["deny"])
     a = rw.run("access", "coord-canonical")
     chk(seq(a.out, "not refused:", site, "holds this seat's launch directory"),
         "the printed access names the exception", a.out)

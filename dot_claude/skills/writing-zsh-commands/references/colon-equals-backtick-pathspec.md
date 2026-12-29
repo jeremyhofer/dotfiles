@@ -8,9 +8,9 @@ zsh applies **history modifiers** to an unbraced parameter expansion. `$ref:t` m
 `$ref`" — so writing a colon-separated argument built from a variable silently loses a character:
 
 ```
-ref=22cc96be
-echo "$ref:tests/foo.sh"     # -> 22cc96beests/foo.sh    the `t` is GONE
-echo "${ref}:tests/foo.sh"   # -> 22cc96be:tests/foo.sh  correct
+ref=abc1234
+echo "$ref:tests/foo.sh"     # -> abc1234ests/foo.sh    the `t` is GONE
+echo "${ref}:tests/foo.sh"   # -> abc1234:tests/foo.sh  correct
 ```
 
 **Two things make this worse than it looks:**
