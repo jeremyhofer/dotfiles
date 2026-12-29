@@ -101,13 +101,17 @@
 # transcripts, and a resume loads one: a line forged there would reach the resumed session as a
 # prompt the person typed. The base's rule names .jsonl files only, and leaves a project's memory
 # folder there as it was. A domain's fragment may deny more, up to the whole folder.
-# Every session is denied writes into ~/.cache/yay, ~/.cache/mise/python/pyenv and
-# ~/.cache/pre-commit, by a command or a file tool: yay, mise and pre-commit later run what those
-# folders hold, outside every sandbox, and the base grants every session ~/.cache. They are three of
-# the folders there with such content. Claude Code adds an Edit deny to the sandbox's denyWrite too.
+# Every session is denied writes into ~/.cache/yay, ~/.cache/mise/python/pyenv, ~/.cache/pre-commit and
+# ~/.cache/chezmoi, by a command or a file tool: yay, mise and pre-commit later run what those
+# folders hold, and an apply installs shell code from chezmoi's, all outside every sandbox, and the base
+# grants every session ~/.cache. They are four of the folders there with such content. Claude Code adds an Edit deny to the sandbox's denyWrite too.
 # Each folder has two rules: `/**` for what it holds, and the bare path for the name itself, which
 # `/**` leaves out of a file tool's match. run_after_create-sandbox-deny-dirs.sh.tmpl makes the
 # folders.
+# chezmoi's rule names the whole folder and not only `external`, where the downloads are: a command
+# could rename the folder above `external` and make a new one. On Linux the folder above chezmoi's is a mount
+# of the sandbox, which can't be renamed. On macOS that rename isn't measured. `chezmoi diff` and `status`
+# need no write there, except to fetch an archive that is not in it yet (docs/reference/sandbox-grants.md).
 # A rule on pyenv does not cover the folders above it. tests/test-cache-deny-rename.py measures
 # whether a command can rename one and make a new pyenv at the old path.
 # pre-commit writes to its folder itself, so ~/.zshenv gives a sandboxed command a hook folder of its
@@ -304,6 +308,8 @@ base=$(cat <<EOF
       "Edit(~/.cache/mise/python/pyenv/**)",
       "Edit(~/.cache/pre-commit)",
       "Edit(~/.cache/pre-commit/**)",
+      "Edit(~/.cache/chezmoi)",
+      "Edit(~/.cache/chezmoi/**)",
       "Edit(~/.claude/settings.json)",
       "Edit(~/.local/state/sandbox-lock)",
       "Edit(~/.local/state/sandbox-lock/**)",

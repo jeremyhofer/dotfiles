@@ -446,7 +446,7 @@ out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | HOME=
 # L) permissions.deny: the base declares that no session's file tools write a transcript under
 # ~/.claude/projects (a forged line there would reach a resumed session as a typed prompt); a
 # session's memory folder there stays writable, so every base rule under that folder names .jsonl
-# files only. It then denies three cache folders, the settings file and the sandbox lock's state
+# files only. It then denies four cache folders, the settings file and the sandbox lock's state
 # (tests/test-sandbox-lock.py), and what starts outside the sandbox and the apply ledger's folder
 # (tests/test-cache-denies.py, on both systems); $base_deny is the base's list in its order. The fragment's deny
 # list is JOINED after the base's, a rule both declare kept once, and the join replaces the live
@@ -455,7 +455,7 @@ out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | HOME=
 # no rule it held before. A second apply changes nothing.
 transcripts='Edit(~/.claude/projects/**/*.jsonl)'
 # every base rule, as the list reads in JSON (test-cache-denies.py says why the cache folders are there)
-base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\",\"Edit(~/.cache/pre-commit)\",\"Edit(~/.cache/pre-commit/**)\",\"Edit(~/.claude/settings.json)\",\"Edit(~/.local/state/sandbox-lock)\",\"Edit(~/.local/state/sandbox-lock/**)\""
+base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\",\"Edit(~/.cache/pre-commit)\",\"Edit(~/.cache/pre-commit/**)\",\"Edit(~/.cache/chezmoi)\",\"Edit(~/.cache/chezmoi/**)\",\"Edit(~/.claude/settings.json)\",\"Edit(~/.local/state/sandbox-lock)\",\"Edit(~/.local/state/sandbox-lock/**)\""
 for p in '.zshenv' '.zshrc' '.dotlocal/zshenv' '.dotlocal/zshrc' \
          '.dotlocal/claude/**' '.dotlocal/hooks/**' '.claude/shell-snapshots/**' '.claude/session-env/**' \
          '.claude/rm-guard/**' '.claude/hooks/**' '.claude/statusline-command.sh' '.claude/plugins/**' \

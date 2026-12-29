@@ -27,8 +27,8 @@ ZSH_THEME="robbyrussell"
 # HYPHEN_INSENSITIVE="true"
 
 # Uncomment one of the following lines to change the auto-update behavior
-# Updates are owned by chezmoi (.chezmoiexternal git-repo pull), so omz's own
-# updater is disabled to avoid two mechanisms pulling the same repo.
+# The version is pinned in the base (.chezmoidata.yaml, external_archives), so omz's own
+# updater is disabled: an apply installs that version and no other.
 zstyle ':omz:update' mode disabled  # disable automatic updates
 # zstyle ':omz:update' mode auto      # update automatically without asking
 # zstyle ':omz:update' mode reminder  # just remind me to update when it's time

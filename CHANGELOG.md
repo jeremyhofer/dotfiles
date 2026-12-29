@@ -68,6 +68,75 @@ This is for a machine that runs `apply-suites.py nightly`, by the Linux timer or
 - The commands that make the clone read no global or system git configuration. A filter or a hook that
   one of them declares does not run.
 
+## 2026-12-28 (an apply installs no third-party archive that differs from its pin; ACTION if your layer has a `.chezmoiexternal` file)
+
+- **ACTION, only for a private layer with a `.chezmoiexternal` file of its own.** Give each entry a fixed
+  version and a `checksum.sha256`. Until then, that layer's apply installs whatever stands in
+  `~/.cache/chezmoi/overlay/external`, which every session could write before this apply. With the sum,
+  the layer's next apply refuses a changed archive there.
+- An apply installs oh-my-zsh, nx-completion, tmux's plugin manager and a skill from `~/.cache/chezmoi`.
+  Sessions could write that folder, and none of the four had a checksum. Three of them followed a branch.
+  Now each is pinned to one version and its SHA-256 in `.chezmoidata.yaml`. The first apply downloads the three
+  again, so it must reach `github.com` and `codeload.github.com`.
+- **Compare before that apply, from a terminal.** This downloads the pinned archives into a new folder, changes
+  nothing in your home, and lists each file that differs from its pin:
+
+  ```sh
+  chezmoi status --cache "$(mktemp -d)" ~/.oh-my-zsh ~/.oh-my-zsh/custom/plugins/nx-completion \
+    ~/.tmux/plugins/tpm ~/.claude/skills/avoid-ai-writing
+  ```
+
+  - ` M`: chezmoi itself installed the file, from another version or from a changed archive. The apply
+    replaces it with no message, so look at it before. Where the version moved, each file that differs
+    between the two versions has such a line.
+  - `MM`: something changed the file after chezmoi wrote it. The apply asks "has changed since chezmoi last
+    wrote it". With "skip", the changed file stays and the apply exits 0. With no terminal, the apply exits 1
+    and the file stays.
+- **If an apply stops with "SHA256 mismatch"**, or with `file exists` or `permission denied` and a path in
+  `~/.cache/chezmoi`, no target was changed. Something may have changed chezmoi's cache, so report it first.
+  Then run `mv ~/.cache/chezmoi ~/.cache/chezmoi-refused-$(date +%s)` from a terminal, and the same apply
+  again. If the mismatch comes back, never change the pin's sum: `docs/reference/private-layer.md`,
+  "Third-party archives", says what to do.
+- **`--exclude=externals` never got past a failed download.** Skill `dotfiles-update` and an entry below said
+  that it did. Both are corrected.
+- The three that followed a branch are no longer fetched again each week. Each apply prints a line for each
+  pin that is behind, or "not checked" where GitHub doesn't answer (`run_after_check-external-pins.sh`). A
+  commit counts as behind when one is out that is 30 days or more newer.
+  `python3 setup/external-pins bump <name>` moves a pin.
+- Every session is denied writes into `~/.cache/chezmoi`, by a command or a file tool. `chezmoi diff` and
+  `status` still work there. After a pin moved they need `--cache "$TMPDIR/chezmoi-cache"` until the next apply.
+
+## 2026-12-28 (a commit's checks run again when what is staged changes, `git-staged-run`)
+
+- **The checks may run twice.** When what is staged changes while a commit's gate runs, the gate runs
+  once more on the new staged state. The change may be the gate's own fix or another session's
+  `git add`. Before, such a change went into the commit unjudged.
+- The terminal names each file that changed, and says that it is now part of the commit. The commit is
+  refused if the second run fails, or if what is staged changes again during it. The message says which.
+- **Run again on its own result, a gate must change nothing.** Check each gate of yours that stages a
+  fix. A formatter that leaves a formatted file alone is not affected. A gate that stages something new
+  on every run, such as a timestamp, is now refused each time.
+- **A less plain case: a gate that reads the staged diff, or that a file was moved.** Both are still
+  there in the second run, so it can repeat its fix on text that is already fixed, and get it wrong. It
+  has to look at the file's present text first.
+- Only that gate runs again. A hook that ran before it, such as a secret scan, does not judge what was
+  staged meanwhile. `git-staged-run --help` lists what else the tool cannot see.
+- A path added to the index, or dropped from it, is still refused at once.
+- **A change that was undone is kept in the copy**, even when it is the same text as your own edit.
+  The message names its file. The exception is a file that another session writes while the
+  change is read. It can be missing from the names and the printed commands. Read
+  `rewrite.patch` whole.
+- A gate that writes the same text on every run, into a file with that text unstaged, leaves a copy
+  and a message each time. Delete old copies when you have looked:
+  `git for-each-ref refs/git-staged-run`.
+- The copy is removed only when every edit is known to be back. Where an edit is not known to be
+  back, the copy stays, the message names it with its commands, and the exit is not 0. A git call
+  that fails or is cut off is not by itself such a case. Another call may still put every edit back.
+- A signal (HUP, INT, TERM) from the first copy to the last check now refuses the commit, after the
+  edits are put back. A Ctrl-C or a timeout's SIGTERM no longer cuts off the git calls that set the
+  edits aside and put them back. SIGKILL cannot be caught, and SIGQUIT is not:
+  `git-staged-run --help`, under A KILLED RUN, says how to find the copy and put it back.
+
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
 
 - A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its
@@ -746,7 +815,7 @@ The user runs each command, steps 1 to 6 in one terminal, with every Claude sess
 When to go back, and when not:
 
 - If the apply was refused before it wrote anything, there is nothing to take back. Mend what it names.
-- If it stopped at a download, run `chezmoi apply --exclude=externals`. The rest then lands.
+- If it stopped at a download, nothing was changed. Run it again once GitHub can be reached. `--exclude=externals` doesn't get past it.
 - If one piece is broken, propose to switch it off, and report it.
 - If commits, sessions or the shell don't work, go back.
 

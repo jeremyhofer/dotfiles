@@ -88,10 +88,16 @@ knows where to look.
    replaces it, and, where `miseActive` is set and mise is installed, mise's state directory is
    created at mode 700. The private layer's `~/.dotlocal` is also deployed here, so that the merge
    below finds its settings fragment. That needs `overlayRepo` set and no fragment deployed yet.
-2. **The files**: plain files are copied, `.tmpl` files rendered with chezmoi data, and
-   `dot_claude/modify_settings.json.tmpl` merges into `~/.claude/settings.json` rather than replacing it
-   (below). Third-party content (oh-my-zsh, tmux's plugin manager, a pinned agent skill) comes from
-   `.chezmoiexternal.toml.tmpl` as HTTP archives, so a refresh never needs git or a key.
+2. **The files**: plain files are copied, and `.tmpl` files rendered with chezmoi data.
+   `dot_claude/modify_settings.json.tmpl` merges into `~/.claude/settings.json`, and does not replace it
+   (below).
+
+   Third-party content is oh-my-zsh, tmux's plugin manager and a pinned agent skill. It comes from
+   `.chezmoiexternal.toml.tmpl` as HTTP archives, so a download never needs git or a key.
+   `.chezmoidata.yaml` pins each to one version and its SHA-256
+   ([`private-layer.md`](private-layer.md#third-party-archives)). chezmoi reads them all before step 1.
+   So one that fails stops the apply with nothing changed.
+
    `.chezmoiignore` skips what a machine should not get: the repository's own files, Linux-only
    configuration on macOS, what a machine's switches leave out, and the skills it lists in `skipSkills`.
    `.chezmoiremove` deletes what was retired.
@@ -99,6 +105,7 @@ knows where to look.
    - on every apply: create each directory the base's sandbox grants name
      (`.chezmoidata/sandbox-grants.toml`), and install the private layer's pinned skills with
      `skill-externals-sync`;
+   - on every apply too: say which third-party archive has a newer version (`setup/external-pins`);
    - once: clone and apply the private layer named by `overlayRepo` (skipped when there is none),
      and, where `devTls` is set, provision the local-development TLS certificate with `mkcert`;
    - when their inputs change: regenerate worktrunk's configuration, verify the pinned skill, trust

@@ -92,13 +92,15 @@ is caught at the first apply, and by the suites before a commit.
 ## Cache folders the base denies writes to
 
 The base grants every session `~/.cache`. Some folders under it hold programs that run later outside
-every sandbox. The base's `permissions.deny` denies every session writes into three of the folders:
+every sandbox, or that an apply installs. The base's `permissions.deny` denies every session writes into
+four of the folders:
 
 | Folder | What runs from it |
 | :- | :- |
 | `~/.cache/yay` | yay's package build clones: Git, and each package's build file, at the next update |
 | `~/.cache/mise/python/pyenv` | mise's clone of pyenv, run when it lists or compiles Python versions |
 | `~/.cache/pre-commit` | the hooks the `pre-commit` tool installed, at the next commit from a terminal |
+| `~/.cache/chezmoi` | the archives that an apply installs, oh-my-zsh among them, for the base and for the private layer |
 
 Each has the rules `Edit(~/<folder>)` and `Edit(~/<folder>/**)`. Claude Code adds them to the
 sandbox's `denyWrite`, so they hold for commands as for the file tools. There a trailing `/**` is the
@@ -107,9 +109,12 @@ folder holds, so the bare rule covers the name.
 
 A deny on a folder does not cover the folders above it. On Linux, pyenv's rule is a read-only mount
 inside the writable `~/.cache`. So a command may be able to rename `~/.cache/mise` or
-`~/.cache/mise/python`, and then make a new `pyenv` at the old path. `tests/test-cache-deny-rename.py`
-measures that rename on scratch mounts. Its recorded result is that the rename works, a prediction until
-its first run outside a sandbox. It fails on a machine that measures otherwise. It skips in a session's sandbox, so run it from a terminal:
+`~/.cache/mise/python`, and then make a new `pyenv` at the old path.
+
+`tests/test-cache-deny-rename.py`
+measures that rename on scratch mounts. Its recorded result is that the rename works. Runs outside a
+session measured that on Linux on 2026-12-27 and 2026-12-28. It fails on a machine that measures otherwise.
+It skips in a session's sandbox, so run it from a terminal:
 
 ```sh
 python3 tests/apply-suites.py run cache-deny-rename
@@ -122,9 +127,9 @@ source, not run). From a terminal they work as before.
 On Linux the sandbox holds a deny for a missing path with a placeholder, an empty file, which a
 killed command can leave on disk. So `run_after_create-sandbox-deny-dirs.sh.tmpl` makes the folders
 on each apply and replaces an empty file left there. It makes pyenv's and pre-commit's on every
-Linux machine, and yay's on Arch and the systems built on it. It makes `~/.local/state/sandbox-lock`,
+Linux machine, chezmoi's too, and yay's on Arch and the systems built on it. It makes `~/.local/state/sandbox-lock`,
 the folder of `sandbox-lock`, for the same reason, and `~/.local/state/dotfiles`. After a cleared cache the placeholder
-can come back until the next apply. yay, mise or pre-commit may then fail to make its folder.
+can come back until the next apply. yay, mise, pre-commit or chezmoi may then fail to make its folder.
 
 This runs the apply's folder step alone, from a terminal. It touches only those paths, and it removes
 nothing but an empty file there:
@@ -135,6 +140,38 @@ chezmoi execute-template < "$(chezmoi source-path)/run_after_create-sandbox-deny
 
 macOS rules a path by name and needs no folder. mise keeps its cache under `~/Library/Caches`
 there, so the pyenv rule does not cover its clone on a Mac.
+
+### chezmoi's folder
+
+The deny is on `~/.cache/chezmoi` and not only on `external`, where the archives are. A command could
+otherwise rename the folder above `external` and make a new one. The private layer's cache, `overlay`,
+lies in it too, and an apply of that layer installs from there.
+
+Whether a command can still rename a folder above this one depends on the system:
+
+- **Linux:** `~/.cache` is a mount of its own in a session's sandbox, as its list of mounts shows. The deny
+  makes `~/.cache/chezmoi` another. No folder lies between the two, and the kernel refuses to rename a mount
+  point. `tests/test-cache-deny-rename.py` tries both renames on scratch mounts, but only where bwrap starts,
+  so not in a session. That case has not run there yet. It is a prediction until its first run after an apply
+  or in the nightly.
+- **macOS:** the sandbox makes no mounts, so that reason doesn't hold there. Nobody has measured whether a
+  command can rename `~/.cache` and put another `chezmoi` in a new one.
+
+So the deny is only the second guard, on both systems. The first is the checksum of each pin
+([`private-layer.md`](private-layer.md#third-party-archives)): chezmoi refuses an archive that differs,
+whoever wrote it.
+
+`chezmoi diff`, `chezmoi status`, `chezmoi-overlay diff` and `chezmoi-overlay status` work in a session
+while the cache holds each archive. They write nothing there. After a pin moved, and until the next
+apply, the cache lacks the new archive. The command then fails with `mkdir` or `open`, a path in
+`~/.cache/chezmoi`, and "read-only file system" or "permission denied". Give it a cache of its own:
+
+```sh
+chezmoi diff --cache "$TMPDIR/chezmoi-cache"
+```
+
+That downloads each archive, so the session must reach `github.com` and `codeload.github.com`.
+`--exclude=externals` and `--refresh-externals=never` don't help: chezmoi reads every archive first.
 
 ### Files that start outside the sandbox
 

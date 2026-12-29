@@ -515,10 +515,11 @@ def test_a_failing_fragment_with_the_lock_out_keeps_the_live_read_denies_and_not
 def test_permissions_deny_holds_an_edit_rule_for_both_paths_base_first(tmp_path):
     h = tmp_path / "home"
     h.mkdir()
-    # The base block's permissions.deny, in its order: the transcript rule, the cache folders' six
+    # The base block's permissions.deny, in its order: the transcript rule, the cache folders' eight
     # (test-cache-denies.py), the lock's three, what starts outside the sandbox and the apply ledger's
     # folder (test-cache-denies.py too). No Write(path) rule: Claude Code matches none, and Edit(path) covers the Write tool.
-    cache = ["Edit(~/.cache/%s%s)" % (d, end) for d in ("yay", "mise/python/pyenv", "pre-commit") for end in ("", "/**")]
+    cache = ["Edit(~/.cache/%s%s)" % (d, end) for d in ("yay", "mise/python/pyenv", "pre-commit", "chezmoi")
+             for end in ("", "/**")]
     base = ["Edit(~/.claude/projects/**/*.jsonl)"] + cache + ["Edit(%s)" % p for p in (
         "~/.claude/settings.json", "~/.local/state/sandbox-lock", "~/.local/state/sandbox-lock/**",
         "~/.zshenv", "~/.zshrc", "~/.dotlocal/zshenv", "~/.dotlocal/zshrc", "~/.dotlocal/claude/**",
