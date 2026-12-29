@@ -2890,8 +2890,8 @@ if step:
 
 
 @pytest.mark.parametrize("said, runs", [
-    ("git version 2.31.9", False), ("git version 1.40.0", False), ("nonsense", False),
-    ("git version 2.32.0", True), ("git version 2.50.1 (Apple Git-155)", True), ("git version 3.0.0", True)])
+    ("git version 2.44.9", False), ("git version 1.50.0", False), ("nonsense", False),
+    ("git version 2.45.0", True), ("git version 2.50.1 (Apple Git-155)", True), ("git version 3.0.0", True)])
 def test_nightly_ends_red_where_git_does_not_know_its_guards(rig, said, runs):
     land_rig(rig)
     rig.alert_stub()
@@ -2902,7 +2902,8 @@ if sys.argv[-1:] == ["version"]:
     sys.exit(0)
 """)
     if not runs:
-        refused_nightly(rig, "git 2.32 or later is needed")
+        refused_nightly(rig, "git 2.45 or later is needed, which can leave the user's git configuration out"
+                             " and refuse a lazy fetch")
         assert said in nightly_last(rig)
         return
     out = run_as_recorded(rig)
@@ -3487,6 +3488,26 @@ def planted_promise(rig: Rig, common: Path, how: str) -> tuple:
     return ran, config
 
 
+def planted_bundle(rig: Rig, common: Path) -> Path:
+    """Make COMMON, a git folder, one whose configuration starts a program when git there needs an object
+    that it does not have, by no transport: the fetch first reads a bundle from a local file and writes
+    the bundle's refs, which runs a hook. Two objects that are missing share the id 1111111, so git has to
+    look at them to read `evil-1-g1111111` as `git describe` output. The program's mark."""
+    hooks, ran, bundle = rig.root / "planted-hooks", rig.root / "planted.ran", rig.root / "planted.bundle"
+    hooks.mkdir()
+    stub(hooks / "reference-transaction", f"open({str(ran)!r}, 'w').close()\n")
+    rig.git("bundle", "create", "--quiet", str(bundle), "HEAD", "--all")
+    for key, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "origin"),
+                       ("remote.origin.promisor", "true"), ("remote.origin.url", str(rig.root / "nowhere")),
+                       ("fetch.bundleURI", str(bundle)), ("core.hooksPath", str(hooks))):
+        rig.git("config", "--file", str(common / "config"), key, value)
+    folder = common / "objects" / "11"
+    folder.mkdir(exist_ok=True)
+    for last in "12":
+        (folder / ("1" * 37 + last)).symlink_to(rig.root / "nowhere")
+    return ran
+
+
 def lazy_fetch_control(rig: Rig, ran: Path) -> None:
     """A plain git in the source, asked for the missing object, starts the planted program."""
     subprocess.run(["git", "-C", str(rig.src), "rev-parse", "--verify", "--quiet", "refs/heads/evil^{commit}"],
@@ -3525,7 +3546,7 @@ def test_a_branch_name_with_revision_syntax_starts_no_program_in_the_source(rig,
 
 
 @pytest.mark.parametrize("name", [
-    "x\n2026-01-01T00:00:00Z pass forged", "-x", "main~1"])
+    "x\n2026-01-01T00:00:00Z pass forged", "-x", "main~1", "evil-1-g1111111"])
 def test_a_refused_branch_name_counts_as_main_and_is_never_printed(rig, name):
     land_rig(rig)
     rig.alert_stub()
@@ -3539,18 +3560,34 @@ def test_a_refused_branch_name_counts_as_main_and_is_never_printed(rig, name):
         assert "forged" not in text and name not in text, text
 
 
+@pytest.mark.parametrize("name", [" work", "\twork", "\nwork", "work ", "work\n", " "])
+def test_a_branch_name_with_white_space_around_it_is_refused_not_trimmed(rig, name):
+    land_rig(rig)   # it has a branch `work`, so a trimmed name would count from there
+    rig.alert_stub()
+    rig.applied()
+    rig.git("config", "--file", str(rig.src / ".git" / "config"), "land.branch", name)
+    out = run_applied(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    [line] = last_lines(rig)
+    assert "the name in land.branch was refused, main is " in line, line
+
+
 def test_a_branch_name_is_taken_only_when_it_is_plain(rig):
     plain = runner_module(rig).plain_branch
-    for name in ("main", "trunk", "release/1.2", "a_b+c-d"):
+    for name in ("main", "trunk", "release/1.2", "a_b+c-d", "fix-gabc", "fix-gabcdx", "fix-g", "fix-gabcd/x",
+                 "fixgabcd", "fix-Gabcd"):
         assert plain(name), name
     for name in ("", "-x", "HEAD", "a..b", "a b", "a\tb", "a\nb", "a\x7fb", "main^", "main~1", "a:b", "@{u}",
-                 "a@{1}", "a*", "a?", "a[1]", "a\\b", "/a", "a/", "a//b", ".a", "a/.b", "a.", "a.lock", "x" * 201):
+                 "a@{1}", "a*", "a?", "a[1]", "a\\b", "/a", "a/", "a//b", ".a", "a/.b", "a.", "a.lock", "x" * 201,
+                 "evil-1-g1111111", "evil-1-gABCDEF1", "evil-gabcd", "a/b-2-gAbCd", "x-1-g" + "1" * 40,
+                 "x-1-g" + "a" * 64):
         assert not plain(name), repr(name)
 
 
 @pytest.mark.parametrize("how", ["uploadpack", "ext"])
 @pytest.mark.parametrize("without", [(), ("GIT_NO_LAZY_FETCH",), ("GIT_ALLOW_PROTOCOL",)])
-def test_each_guard_against_a_fetch_holds_alone(rig, how, without):
+def test_each_of_two_guards_alone_stops_a_lazy_fetch_through_a_transport(rig, how, without):
+    # A bundle needs no transport: the test after this one.
     module = runner_module(rig)
     ran, _ = planted_promise(rig, rig.src / ".git", how)
     lazy_fetch_control(rig, ran)
@@ -3563,6 +3600,17 @@ def test_each_guard_against_a_fetch_holds_alone(rig, how, without):
         module.SOURCE_GUARDS.pop(name, None)
     module.ask_source(rig.env(), rig.src, *ask)
     assert ran.exists(), "the control: with neither guard the function starts it"
+
+
+def test_only_the_guard_against_a_lazy_fetch_stops_a_bundle(rig):
+    module = runner_module(rig)
+    ran = planted_bundle(rig, rig.src / ".git")
+    ask = ("rev-parse", "--verify", "--quiet", "refs/heads/evil-1-g1111111")
+    assert module.ask_source(rig.env(), rig.src, *ask) is None
+    assert not ran.exists()
+    del module.SOURCE_GUARDS["GIT_NO_LAZY_FETCH"]
+    module.ask_source(rig.env(), rig.src, *ask)
+    assert ran.exists(), "the control: without that guard the function starts it, the empty protocol list or not"
 
 
 def as_a_pipe(path: Path) -> None:
@@ -3607,7 +3655,14 @@ def unguarded_git(text: str) -> tuple:
     """(the functions that `nightly` reaches in the runner's TEXT, each place in one of them that starts
     git with the source in reach and goes round ask_source). Two commands of git are started elsewhere:
     `init` of the run's own lender and the steps of the clone, which name the source in no argument of
-    their own `git` list."""
+    their own `git` list. Of those steps, only `remote add` may name the source, and a `fetch` has to name
+    the lender as what it asks.
+    It reads names, not what they hold, so it does not see these ways round:
+      - git by another word: a full path, shutil.which("git"), a constant, `env git`;
+      - git in a shell line or in a string that is split;
+      - a call in a class's method, in a lambda at module level, or by a name built at run time;
+      - the source by another name (`lender = source`, or passed as the lender), or as the `cwd` of a step;
+      - another program that asks the source, such as `apply-status head`."""
     defs = {n.name: n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef)}
     reached, todo = set(), ["nightly", "nightly_ended"]
     while todo:
@@ -3626,6 +3681,11 @@ def unguarded_git(text: str) -> tuple:
                 if words[0] == "git" and not (len(words) > 1 and name in own and words[1] == own[name]
                                               and "source" not in ast.dump(node)):
                     found.append(f"{name}: {ast.unparse(node)}")
+                step = name == "nightly_clone" and isinstance(words[0], str) and words[0] != "git"
+                asks = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+                if step and ("source" in asks and words[:2] != ["remote", "add"]
+                             or words[0] == "fetch" and "str(lender)" not in [ast.unparse(e) for e in node.elts]):
+                    found.append(f"{name}: {ast.unparse(node)}")
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("git -"):
                 found.append(f"{name}: {node.value}")
     return reached, found
@@ -3642,6 +3702,9 @@ def test_every_git_question_about_the_source_goes_through_the_guarded_function()
                              f"\ndef nightly_run(env: dict, source: Path, lender: Path, commit: str) -> int:\n"
                              f"    {round_it}\n")
         assert worse != text and unguarded_git(worse)[1], round_it
+    for asked in ("str(source)", 'f"{source}"', '"origin"'):
+        worse = text.replace('["fetch", "--quiet", str(lender), ', f'["fetch", "--quiet", {asked}, ')
+        assert worse != text and unguarded_git(worse)[1], asked
 
 
 def main_head(rig: Rig) -> str:

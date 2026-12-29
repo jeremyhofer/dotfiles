@@ -279,10 +279,12 @@ the checkout's .git has a say: not its config, a graft, a replace ref or a commi
 history ends the run, since the commit's ancestors are not there. git hashes each object that arrives,
 so one that does not match its name ends the run too. None of these commands reads the global or system
 git configuration, so no hook or filter one of them names runs, and core.hooksPath keeps hook
-files from running. An older git ignores GIT_CONFIG_GLOBAL without a word, so the run ends with that
-reason where git is older than 2.32, the release whose notes add it. The other options are older,
-by the manual of each release: `init --object-format` is in 2.27's, `init --initial-branch` came with 2.28
-and `rev-parse --path-format` with 2.31.
+files from running. The run ends with that reason where git is older than 2.45, since an older git can
+ignore one of two guards without a word: GIT_CONFIG_GLOBAL, which 2.32 added, and GIT_NO_LAZY_FETCH, which
+2.45.0 added. Some later maintenance releases of older versions know the second one too (2.44.1 does), and
+are refused with the rest. The other options are older, by the manual of each release: `init
+--object-format` is in 2.27's, `init --initial-branch` came with 2.28 and `rev-parse --path-format` with
+2.31.
 The fetch copies objects as from a remote (what `clone --no-local` does): the clone
 shares no object file with the checkout, so nothing written in it can corrupt the checkout's history,
 and it holds no unlanded commit. It runs that clone's code outside
@@ -333,12 +335,15 @@ and runs the CLONE's `audit`, so the suites and the audit run as applied. The in
 ledger through the installed apply-status. Started from a checkout with the
 variable unset, the checkout is the source, as before.
 WHAT A SESSION CAN STILL CHOOSE. The run asks the checkout through one function (ask_source), so that a
-git there starts no program that a config names, and gives each question 60 s. A session can still
+git there starts no program that a config names, and gives each question 60 s. That limit ends git alone:
+a program that git had started, if a guard failed, would outlive it. A session can still
 choose: the integration branch's tip and its name (land.branch, taken only as a plain branch name),
 which set the count in the result and the clone's branch name; the folder that the checkout's git files
 and objects are read from (.git/commondir), where a missing or a changed object ends the run; a file
 among the objects that never answers, which holds the clone's fetch until the Linux unit's limit (a Mac
-has none); and the machine's own alert and nightly-busy hooks under ~/.config/dotfiles. The code of the
+has none); a file of git's that never ends (a link to /dev/zero), which git reads into memory, so that it
+can fill the machine's memory before the 60 s are over; and the machine's own alert and nightly-busy
+hooks under ~/.config/dotfiles. The code of the
 suites and the audit is the applied commit's. What that code loads from outside the clone is not: the
 run uses the user's uv cache, which a sandboxed session can write, so a package planted there would
 run. The ledger names the commit, so whoever can write the ledger can pick another one that the checkout
@@ -2740,7 +2745,9 @@ def nightly_at(commit: str) -> str:
     return f"{commit[:12]} ({ahead})" if ahead else commit[:12]
 
 
-GIT_NEEDED = (2, 32)   # GIT_CONFIG_GLOBAL, by git's release notes; an older git ignores it without a word
+# GIT_CONFIG_GLOBAL came with git 2.32 and GIT_NO_LAZY_FETCH with 2.45.0 (its environment.h); a git that does
+# not know one of them ignores it without a word.
+GIT_NEEDED = (2, 45)
 
 
 def git_too_old(env: dict) -> str:
@@ -2750,7 +2757,7 @@ def git_too_old(env: dict) -> str:
     if found and (int(found.group(1)), int(found.group(2))) >= GIT_NEEDED:
         return ""
     return (f"git {GIT_NEEDED[0]}.{GIT_NEEDED[1]} or later is needed, which can leave the user's git"
-            f" configuration out; this is {said}")
+            f" configuration out and refuse a lazy fetch; this is {said}")
 
 
 def no_user_config(env: dict) -> dict:
@@ -2759,8 +2766,10 @@ def no_user_config(env: dict) -> dict:
 
 
 # A session can write most of the checkout's .git, so a git that reads there must start no program that a
-# config there names: no lazy fetch (GIT_NO_LAZY_FETCH, for a git that knows it), no transport at all (an
-# empty GIT_ALLOW_PROTOCOL, for one that does not), no prompt, and no global or system configuration.
+# config there names: no lazy fetch (GIT_NO_LAZY_FETCH), no transport (an empty GIT_ALLOW_PROTOCOL), no
+# prompt, and no global or system configuration. The first is the one that a lazy fetch cannot get round. The
+# second does not stop a bundle: a lazy fetch reads the local file that fetch.bundleURI names before any
+# transport, and writing the bundle's refs runs a hook from core.hooksPath.
 SOURCE_GUARDS = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0",
                  "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 SOURCE_SECONDS = 60   # a named pipe where git expects a file would hold it for good
@@ -2770,10 +2779,10 @@ class SourceSilent(Exception):
     """A git question of `nightly` did not end in time."""
 
 
-def ask_source(env: dict, root: Path, *args: str) -> str | None:
-    """The stripped stdout of `git ARGS` in ROOT, or None when it cannot run or exits non-zero; raises
-    SourceSilent when it does not end. Every git question of `nightly` that reads what a session can
-    write goes through here."""
+def ask_source(env: dict, root: Path, *args: str, strip: bool = True) -> str | None:
+    """The stdout of `git ARGS` in ROOT, stripped unless STRIP is false, or None when it cannot run or exits
+    non-zero; raises SourceSilent when it does not end. Every git question of `nightly` that reads what a
+    session can write goes through here."""
     limit = env_seconds("DOTFILES_NIGHTLY_SOURCE_SECONDS", SOURCE_SECONDS)
     try:
         done = subprocess.run(["git", "-C", str(root)] + list(args), env=dict(env, **SOURCE_GUARDS), cwd=os.sep,
@@ -2783,17 +2792,24 @@ def ask_source(env: dict, root: Path, *args: str) -> str | None:
         return None
     except subprocess.TimeoutExpired:
         raise SourceSilent(f"`git {args[0]}` did not answer within {limit:g} s in {root}")
-    return done.stdout.strip() if done.returncode == 0 else None
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip() if strip else done.stdout
 
 
 # A branch name as `nightly` takes it from the checkout's config: stricter than git's own rules, so it holds
-# no revision syntax, pattern, space, control character or leading dash, and cannot split a result line.
+# no revision operator, pattern, space, control character or leading dash, and cannot split a result line.
+# Nor does it end as `git describe` output does, in `-g` and a short id: where no such branch exists, git
+# looks for that commit (get_describe_name in its object-name.c). The g is a small one, and the id has 4 hex
+# digits or more, in either case. Newer versions of git also want `-<number>` before the `-g`; 2.45 does not.
 BRANCH_PART = r"[A-Za-z0-9_][A-Za-z0-9._+-]*"
+DESCRIBE_END = r"-g[0-9A-Fa-f]{4,}"
 
 
 def plain_branch(name: str) -> bool:
     return (len(name) <= 200 and name != "HEAD" and ".." not in name
             and re.fullmatch(rf"{BRANCH_PART}(/{BRANCH_PART})*", name) is not None
+            and re.search(rf"{DESCRIBE_END}\Z", name) is None
             and not any(part.endswith((".", ".lock")) for part in name.split("/")))
 
 
@@ -2900,7 +2916,8 @@ def nightly() -> int:
 
 def nightly_run(env: dict, source: Path, lender: Path, commit: str) -> int:
     """The rest of `nightly`, for the COMMIT that LENDER has."""
-    named = ask_source(env, source, "config", "-z", "land.branch")   # -z: nothing is trimmed off its end
+    # As it stands, white space and all: -z ends it with a NUL, which no value can hold.
+    named = ask_source(env, source, "config", "-z", "land.branch", strip=False)
     named = None if named is None else named.rstrip("\0")
     refused = named is not None and not plain_branch(named)
     branch = "main" if named is None or refused else named

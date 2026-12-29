@@ -30,7 +30,7 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-28 (the nightly run tests the commit last applied, never what landed since; it needs git 2.32)
+## 2026-12-28 (the nightly run tests the commit last applied, never what landed since; it needs git 2.45)
 
 This is for a machine that runs `apply-suites.py nightly`, by the Linux timer or the LaunchAgent.
 
@@ -39,11 +39,14 @@ This is for a machine that runs `apply-suites.py nightly`, by the Linux timer or
   leaves that older commit as the one tested.
 - **Still open:** the run uses your uv cache, which a sandboxed session can write. A package planted
   there would run.
-- `land.branch` in the checkout counts only as a plain branch name. Any other value counts as `main`, and
+- `land.branch` in the checkout counts only as a plain branch name. White space around it is refused. So is
+  an ending like `-g1a2b3c4`, which git can read as a commit's short id. Any other value counts as `main`, and
   the result says that it was refused. A `land.branch` set only in your global git configuration is not
   read by this run.
-- **Check `git --version` on such a machine.** Below 2.32 the run fails, says so in its alert and tests
-  nothing. An older git ignores the setting that leaves the user's git configuration out.
+- **Check `git --version` on such a machine.** Below 2.45 the run fails, says so in its alert and tests
+  nothing. An older git ignores a setting that it doesn't know, without a word. Git 2.32 added the one that
+  leaves the user's git configuration out. Git 2.45.0 added the one that refuses a lazy fetch, without which
+  a config in the checkout could start a program in the run.
 - The apply ledger holds that commit. A `start` and a `deployed` line can now have an eighth column, the
   commit's full id. A `start` can have a ninth, the chezmoi process of its apply, so that two applies at
   once don't mix. Older lines stay readable. The new `apply-status applied <checkout>` prints the id.
