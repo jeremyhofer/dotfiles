@@ -295,7 +295,7 @@ test-git-ai-coauthor.sh             private_dot_local/bin/executable_git-ai-coau
 test-commit-msg-lint.py             private_dot_local/bin/executable_commit-msg-lint private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig tests/fixtures/commit-msg-lint/*
 test-git-conflict-markers.py        private_dot_local/bin/executable_git-conflict-markers private_dot_local/bin/executable_hook-launcher dot_gitconfig
 test-git-large-files.py            private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_land dot_gitconfig
-test-git-lockfile-lint.py           private_dot_local/bin/executable_git-lockfile-lint private_dot_local/bin/executable_hook-launcher dot_gitconfig
+test-git-lockfile-lint.py           private_dot_local/bin/executable_git-lockfile-lint private_dot_local/bin/executable_hook-launcher dot_gitconfig package.json package-lock.json
 test-git-secret-scan.sh             private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
 test-git-secret-scan-scope.py       private_dot_local/bin/executable_git-secret-scan private_dot_local/share/git-secret-scan/executable_merge-filter private_dot_local/share/git-secret-scan/executable_rule-allowances private_dot_local/bin/executable_hook-launcher dot_config/gitleaks/floor.toml dot_gitconfig
 test-git-snapshot.sh                private_dot_local/bin/executable_git-snapshot private_dot_local/bin/executable_repo-read

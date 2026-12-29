@@ -128,7 +128,7 @@ HELD = {
         "merge-tree push remote remote remote rev-parse rev-parse rev-parse rev-parse rev-parse update-ref",
     "git-conflict-markers": "? ? cat-file diff hash-object log rev-list",
     "git-large-files": "? cat-file diff ls-tree rev-parse rev-parse",
-    "git-lockfile-lint": "? cat-file diff rev-parse rev-parse",
+    "git-lockfile-lint": "? cat-file cat-file cat-file diff ls-files rev-parse rev-parse",
     "git-staged-run":
         "? ? ? ? ? ? ? ? ? ? ? apply config fast-import git git git ls-files rev-parse rev-parse rev-parse "
         "rev-parse rev-parse rev-parse symbolic-ref update-ref",

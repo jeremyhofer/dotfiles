@@ -31,9 +31,26 @@ WHAT IT CHECKS, per staged lockfile
     directory, no parents). Where the package has such a configuration, the hook passes only
     `--path` and `--type npm` and the configuration governs. The names, as lockfile-lint 5 reads
     them: a `lockfile-lint` key in package.json, `.lockfile-lintrc` (also `.json`, `.yaml`,
-    `.yml`, `.js`, `.cjs`, `.mjs`), and `lockfile-lint.config.js` (also `.cjs`, `.mjs`). The
-    configuration is read from the working tree, as lockfile-lint reads it; a configuration
-    change is itself a staged file, so review sees it.
+    `.yml`, `.js`, `.cjs`, `.mjs`), and `lockfile-lint.config.js` (also `.cjs`, `.mjs`). A
+    package.json that cannot be parsed counts as one too, since it can stop lockfile-lint from
+    loading any.
+
+WHICH CONFIGURATION IT TAKES
+    lockfile-lint reads its configuration from the working tree, and it swallows an error there:
+    it then checks nothing and says `No issues detected`. So the hook refuses (exit 2), and names
+    the file, in each of these cases.
+    Before lockfile-lint runs:
+    * Git does not track a configuration that stands in the working tree;
+    * one differs between the working tree and the index, or is in one of the two only (for
+      package.json, only the value of the `lockfile-lint` key is compared). A link is compared
+      with the link in the index, and the file it leads to with that file in the index.
+    After a pass or a finding, from lockfile-lint's debug output (`DEBUG=lockfile-lint`):
+    * a configuration stands and lockfile-lint did not say that it loaded one of them;
+    * none stands and it says that it loaded one;
+    * it passed and started no rule (a misspelled rule, an empty set, or every rule off).
+    The debug lines are not printed, and the caller's `DEBUG` does not reach lockfile-lint. A
+    lockfile-lint release that does not write those lines has each configuration refused.
+    A commit that stages no lockfile looks at no configuration.
 
     Otherwise it passes `--type npm --validate-https --validate-integrity
     --validate-package-names --allowed-hosts npm <hosts>`. `<hosts>` is the host of every
@@ -81,8 +98,11 @@ NOT COVERED
     * An old or broken release of mise or fnm is taken before the machine's own `node`, and can
       refuse a good commit.
     * A script named `node` in one of those folders that calls a version manager is run.
-    * A lockfile-lint configuration that it cannot load can make it check nothing and report
-      success. The configuration is read from the working tree.
+    * A file that a configuration pulls in (an `import` or `require` of a `.js`, `.cjs` or `.mjs`
+      one, a `$import` or `extends` key) is read from the working tree, tracked or not.
+    * One rule that starts is enough: a misspelled rule beside a good one is not reported.
+    * A configuration file whose line endings Git converts (`core.autocrlf`, or an `eol` attribute)
+      is refused, and staging it does not clear that. package.json is compared by its key alone.
     * lockfile-lint and its configuration are the repository's own code, and run as such.
     * `git` and `fleet-decl` are started by bare names, on the caller's PATH.
     * A temporary folder whose path holds pattern characters, such as `(` or `{`, can leave
@@ -109,6 +129,11 @@ SCRIPT = "git-lockfile-lint"
 LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json")
 PASSED = b"No issues detected"           # lockfile-lint 5's line for a pass, on stdout
 FINDING = b"security issues detected!"   # and for a finding, on stderr
+# lockfile-lint's debug lines. With DEBUG_COLORS=1 the `debug` package starts EVERY line of a
+# message with this mark, so a message of several lines is taken out whole.
+DEBUG_LINE = re.compile(rb"  \x1b\[[0-9;]*mlockfile-lint \x1b\[0m(.*)")
+LOADED = "loaded the following config from "   # then `<path>: <the configuration>`
+STARTED = "invoking validator for: "           # once for each rule it starts
 # See WHICH NODE. The release folders are below HOME: (their folder, a release's name, its bin).
 RELEASE_FOLDERS = (
     (".local/share/mise/installs/node", r"(\d+)\.(\d+)\.(\d+)", "bin"),
@@ -118,8 +143,8 @@ RELEASE_FOLDERS = (
 )
 MACHINE_FOLDERS = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
 NODE_FILE = re.compile(r"node(js)?(-?\d+)?")    # what a link to a real node ends in
-# lockfile-lint 5's cosmiconfig search places (src/config.js), minus package.json, which counts
-# only when it holds a `lockfile-lint` key.
+# lockfile-lint 5's cosmiconfig search places (src/config.js), minus package.json, the first of
+# them, which counts only when it holds a `lockfile-lint` key or cannot be parsed.
 CONFIG_FILES = (".lockfile-lintrc", ".lockfile-lintrc.json", ".lockfile-lintrc.yaml",
                 ".lockfile-lintrc.yml", ".lockfile-lintrc.js", ".lockfile-lintrc.cjs",
                 ".lockfile-lintrc.mjs", "lockfile-lint.config.js", "lockfile-lint.config.cjs",
@@ -255,15 +280,106 @@ def allowed_hosts(root: pathlib.Path, pkg: pathlib.Path) -> list[str]:
     return seen
 
 
-def has_own_config(pkg: pathlib.Path) -> bool:
-    """Whether lockfile-lint will find its own configuration when run from PKG."""
-    if any((pkg / n).is_file() for n in CONFIG_FILES):
-        return True
+def index_entries(root: pathlib.Path, paths: list[str]) -> dict[str, tuple[str, str]]:
+    """{path: (mode, blob)} for those of PATHS, relative to ROOT, that the index holds."""
+    entries = {}
+    for line in git("--literal-pathspecs", "ls-files", "-s", "-z", "--", *paths,
+                    cwd=root).split(b"\0"):
+        if line:
+            info, path = line.split(b"\t", 1)
+            mode, blob, _stage = info.decode().split()
+            entries[os.fsdecode(path)] = (mode, blob)
+    return entries
+
+
+def held(root: pathlib.Path, rel: str, entry: tuple[str, str] | None) -> bytes | None:
+    """What the index holds for the file that a read of REL, in the working tree, ends at. None
+    where it holds none. For a link that is not the index's link, bytes that equal no file."""
+    if entry is None:
+        return None
+    content = git("cat-file", "blob", entry[1], cwd=root)
+    if entry[0] != "120000":
+        return content
+    path = root / rel
+    if not (path.is_symlink() and os.fsencode(os.readlink(path)) == content):
+        return b"\0another link"
+    target = os.path.relpath(os.path.realpath(path), os.path.realpath(root))
+    if target.startswith(".." + os.sep):
+        return None
+    entry = index_entries(root, [target]).get(target)
+    return None if entry is None else git("cat-file", "blob", entry[1], cwd=root)
+
+
+def package_key(content: bytes | None) -> object:
+    """What a package.json of CONTENT configures: None for nothing, else a value that differs
+    when the `lockfile-lint` key's does, or when a file that cannot be parsed does."""
+    if content is None:
+        return None
     try:
-        data = json.loads((pkg / "package.json").read_text(errors="replace"))
-    except (OSError, ValueError):
-        return False  # lockfile-lint ignores a package.json it cannot read, too
-    return isinstance(data, dict) and "lockfile-lint" in data
+        data = json.loads(content.decode(errors="replace"))
+        if isinstance(data, dict) and "lockfile-lint" in data:
+            return json.dumps(data["lockfile-lint"], sort_keys=True)
+    except (ValueError, RecursionError):
+        return content
+    return None
+
+
+def configurations(root: pathlib.Path, pkgrel: str) -> tuple[list[str], list[str]]:
+    """-> (the configurations of the package folder PKGREL, in search order, and what is wrong
+    with those the commit does not hold as they stand). See WHICH CONFIGURATION IT TAKES."""
+    rels = [os.path.join(pkgrel, name) for name in ("package.json", *CONFIG_FILES)]
+    entries = index_entries(root, rels)
+    standing, wrong = [], []
+    for rel in rels:
+        path = root / rel
+        disk = path.read_bytes() if path.is_file() else None
+        index = held(root, rel, entries.get(rel))
+        is_package = os.path.basename(rel) == "package.json"
+        now, then = (package_key(disk), package_key(index)) if is_package else (disk, index)
+        if now is None and then is None:
+            continue
+        standing.append(rel)
+        what = f"the `lockfile-lint` configuration in {rel}" if is_package else rel
+        if disk is not None and index is None:
+            wrong.append(f"{what}: Git does not track it (or the file it links to). Add it with "
+                         "`git add`, or remove it")
+        elif now != then:
+            wrong.append(f"{what} differs between the working tree and the index: stage it or "
+                         "restore it")
+    return standing, wrong
+
+
+def split_debug(complained: bytes) -> tuple[bytes, list[str]]:
+    """-> (lockfile-lint's stderr without its debug lines, those lines' messages)."""
+    rest, messages = [], []
+    for line in complained.splitlines(keepends=True):
+        m = DEBUG_LINE.match(line)
+        if m:
+            messages.append(m.group(1).decode(errors="surrogateescape"))
+        else:
+            rest.append(line)
+    return b"".join(rest), messages
+
+
+def unread(pkg: pathlib.Path, standing: list[str], messages: list[str], passed: bool) -> str | None:
+    """Why a pass or a finding is no verdict, going by the debug MESSAGES, or None."""
+    loaded = [m[len(LOADED):] for m in messages if m.startswith(LOADED)]
+    if not standing:
+        if loaded:
+            return (f"lockfile-lint loaded a configuration from {loaded[0].split(': ', 1)[0]}, "
+                    "where this hook sees none")
+        return None
+    # lockfile-lint searches from its working directory, which the system reports resolved.
+    folder = os.path.realpath(pkg)
+    used = [rel for rel in standing
+            if any(m.startswith(os.path.join(folder, os.path.basename(rel)) + ": ")
+                   for m in loaded)]
+    if not used:
+        return f"lockfile-lint did not load {' or '.join(standing)}"
+    if passed and not any(m.startswith(STARTED) for m in messages):
+        return (f"{used[0]} started no rule of lockfile-lint. A valid rule is, for one, "
+                '`"validateHttps": true`')
+    return None
 
 
 def find_engine(root: pathlib.Path, pkg: pathlib.Path) -> pathlib.Path | None:
@@ -324,6 +440,8 @@ def engine_env() -> tuple[dict[str, str], str]:
 def judge(root: pathlib.Path, pending: dict[str, None]) -> int:
     """Run lockfile-lint on each staged lockfile of PENDING, and take out each one it judges."""
     env, node = engine_env()
+    env = {k: v for k, v in env.items() if not k.startswith("DEBUG")}
+    env.update(DEBUG="lockfile-lint", DEBUG_COLORS="1")
     refused = broken = False
     with tempfile.TemporaryDirectory(prefix=SCRIPT + ".") as tmp:
         for n, rel in enumerate(list(pending)):
@@ -338,12 +456,18 @@ def judge(root: pathlib.Path, pending: dict[str, None]) -> int:
                       file=sys.stderr)
                 refused = True
                 continue
+            standing, wrong = configurations(root, os.path.dirname(rel))
+            if wrong:
+                for text in wrong:
+                    print(f"{SCRIPT}: {rel}: {text}. The lockfile was not judged", file=sys.stderr)
+                broken = True
+                continue
             # The index's bytes, not the working tree's: that is what the commit records.
             copy = pathlib.Path(tmp) / str(n) / os.path.basename(rel)
             copy.parent.mkdir()
             copy.write_bytes(git("cat-file", "blob", f":{rel}", cwd=root))
             cmd = [str(engine), "--path", str(copy), "--type", "npm"]
-            if not has_own_config(pkg):
+            if not standing:
                 cmd += ["--validate-https", "--validate-integrity", "--validate-package-names",
                         "--allowed-hosts", "npm", *allowed_hosts(root, pkg)]
             sys.stdout.flush()
@@ -357,13 +481,20 @@ def judge(root: pathlib.Path, pending: dict[str, None]) -> int:
                       "not judged", file=sys.stderr)
                 broken = True
                 continue
-            said, complained = out.read_bytes(), err.read_bytes()
+            said = out.read_bytes()
+            complained, messages = split_debug(err.read_bytes())
             for stream, text in ((sys.stdout, said), (sys.stderr, complained)):
                 stream.buffer.write(text)
                 stream.buffer.flush()
-            if r.returncode == 0 and PASSED in said:
+            passed = r.returncode == 0 and PASSED in said
+            finding = r.returncode != 0 and FINDING in complained
+            why = unread(pkg, standing, messages, passed) if passed or finding else None
+            if why:
+                print(f"{SCRIPT}: {rel}: {why}, so the lockfile was not judged", file=sys.stderr)
+                broken = True
+            elif passed:
                 del pending[rel]
-            elif r.returncode != 0 and FINDING in complained:
+            elif finding:
                 del pending[rel]
                 print(f"{SCRIPT}: {rel}: lockfile-lint refused the staged lockfile "
                       f"(exit {r.returncode})", file=sys.stderr)

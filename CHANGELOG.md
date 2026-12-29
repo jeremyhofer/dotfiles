@@ -30,6 +30,28 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-28 (`git-lockfile-lint` refuses a configuration that lockfile-lint does not read; ACTION where a lockfile-lint configuration is untracked, cannot be read or starts no rule)
+
+lockfile-lint swallows an error in its own configuration. It then checks nothing and reports success,
+so a changed lockfile went through the hook. A commit that stages a lockfile is now refused (exit 2)
+when the package's configuration:
+
+- is not tracked, or differs between the working tree and the index;
+- is not loaded, or starts no rule.
+
+A broken `package.json` counts as a configuration. The commit is also refused where lockfile-lint
+loads a configuration that the hook does not see. A commit with no lockfile is judged as before. So
+is a repository with a readable `package.json` and no configuration.
+
+- **ACTION** for a repository whose configuration is untracked, cannot be read or starts no rule.
+  A configuration is a `lockfile-lint` key in `package.json`, a `.lockfile-lintrc*` file or a
+  `lockfile-lint.config.*` file. Commit it, mend it, or give it a rule, such as
+  `"validateHttps": true`. A configuration that starts no rule was checking nothing.
+- The hook reads lockfile-lint's debug output, as version 5.1.1 writes it. A version that writes
+  none has its configuration refused.
+- A file that a configuration imports is still read from the working tree.
+- A configuration file whose line endings Git converts is refused. Staging it does not clear that.
+
 ## 2026-12-28 (`hook-launcher` and `git-lockfile-lint` start no mise shim; ACTION for a layer that uses `hook-launcher`, or a machine with no `node` below)
 
 Git starts the hooks in the repository, often outside any sandbox. `hook-launcher` asked the `python3`
@@ -56,7 +78,7 @@ it is given. `git-lockfile-lint` asked that shim for `node`, so it now picks a `
   and with neither mise nor fnm. Where mise or fnm keeps its releases in its usual folder,
   `mise install node@lts` from your home folder, or `fnm install --lts`, works too.
 - A lockfile-lint that breaks, or that reads no file, refuses the commit and says that the lockfile
-  was not judged. It still reports success for a configuration that it cannot load.
+  was not judged. A configuration that it cannot load is refused too: see the entry above.
 - **Not covered by `git-lockfile-lint`:**
   - On a Mac, no rule covers `/opt/homebrew/bin` and `/usr/local/bin`.
   - A link that a person made to a `node`, or to a folder that holds one, is followed anywhere. Only

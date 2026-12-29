@@ -13,8 +13,9 @@ Every case makes real commits in a scratch HOME whose only git config is the hoo
 this repository's `dot_gitconfig`, run through the real hook-launcher, so what is tested is the wiring
 a machine gets. lockfile-lint itself is a FAKE `node_modules/.bin/lockfile-lint` that records its
 argv, its working directory, its own path and the bytes of the file `--path` names, then exits as the
-test says, so the suite needs no network and no node. `node` and `fleet-decl` are stubs too. The one
-run of the real lockfile-lint is a manual check recorded with the change, not part of this suite.
+test says. `node` and `fleet-decl` are stubs too. The cases on a repository's own configuration, at
+the end, run the real lockfile-lint of this checkout's `node_modules` on a real `node` instead: what
+they hold is what lockfile-lint itself loads and starts. No case needs the network.
 
 What is held:
 
@@ -27,6 +28,9 @@ What is held:
   credential and no other npmrc line appears in the output or the argv;
 * a package's own lockfile-lint configuration (a config file, or a `lockfile-lint` key in
   package.json) gets only `--path` and `--type npm`, and runs from the package directory;
+* a configuration that is untracked, differs from the index, is not loaded or starts no rule
+  refuses with exit 2, as does a loaded one where none stands; lockfile-lint's debug lines are not
+  printed and the caller's `DEBUG` does not reach it;
 * a finding refuses the commit, and a lockfile-lint that breaks refuses it too and reads as no
   finding; each lockfile left without a verdict is named;
 * `node` comes from the release folders of mise and fnm, highest first, else from the machine's own
@@ -60,6 +64,16 @@ if "--path" in argv:
 with open(os.environ["LOCKLINT_RECORD"], "a") as out:
     out.write(json.dumps({{"argv": argv, "cwd": os.getcwd(), "tool": os.path.abspath(__file__),
                           "content": content}}) + "\\n")
+names = [n for n in os.listdir(".") if n.startswith((".lockfile-lintrc", "lockfile-lint.config."))]
+if os.path.isfile("package.json"):
+    with open("package.json") as f:
+        if "lockfile-lint" in json.load(f):
+            names.insert(0, "package.json")
+if names:
+    mark = "  \\x1b[32;1mlockfile-lint \\x1b[0m".encode().decode("unicode_escape")
+    print(mark + "loaded the following config from " + os.path.abspath(names[0]) + ": {{}}",
+          file=sys.stderr)
+    print(mark + "invoking validator for: validateHttps", file=sys.stderr)
 rc = int(os.environ.get("LOCKLINT_RC", "0"))
 if rc:  # lockfile-lint's line for a finding
     print("Error: security issues detected!", file=sys.stderr)
@@ -289,7 +303,7 @@ def test_a_package_config_file_governs(env, config):
     w = repo(tmp, e)
     install_fake(w)
     (w / "web").mkdir()
-    (w / "web" / config).write_text("{}\n")
+    stage(e, w, f"web/{config}")
     stage(e, w, "web/package-lock.json")
     p = commit(e, w)
     assert p.returncode == 0, p.stderr
@@ -302,8 +316,7 @@ def test_a_package_json_key_governs_and_its_absence_does_not(env):
     tmp, e = env
     w = repo(tmp, e)
     install_fake(w)
-    (w / "keyed").mkdir()
-    (w / "keyed/package.json").write_text(json.dumps({"name": "k", "lockfile-lint": {"type": "npm"}}))
+    stage(e, w, "keyed/package.json", json.dumps({"name": "k", "lockfile-lint": {"type": "npm"}}))
     (w / "plain").mkdir()
     (w / "plain/package.json").write_text(json.dumps({"name": "p"}))
     stage(e, w, "keyed/package-lock.json")
@@ -600,6 +613,223 @@ def test_without_the_hook_flag_it_runs_anywhere(env):
     p = subprocess.run([sys.executable, installed(e)], cwd=w, env=e, capture_output=True, text=True)
     assert p.returncode == 0, p.stderr
     assert len(records(tmp)) == 1
+
+
+# --- a repository's own configuration, judged with the real lockfile-lint ------------------------
+
+REAL_ENGINE = ROOT / "node_modules/lockfile-lint/bin/lockfile-lint.js"
+REAL_NODE = subprocess.run(["node", "-p", "process.execPath"], capture_output=True,
+                           text=True).stdout.strip()
+
+
+def lockfile(url):
+    return json.dumps({"name": "x", "lockfileVersion": 3, "requires": True, "packages": {
+        "": {"name": "x"},
+        "node_modules/a": {"version": "1.0.0", "resolved": url,
+                           "integrity": "sha512-" + "A" * 86 + "=="}}}) + "\n"
+
+
+# Under the rule `validateHttps`, MIRROR passes and PLAIN_HTTP is a finding. Without a
+# configuration the hook's own rules pass NPM alone.
+NPM = lockfile("https://registry.npmjs.org/a/-/a-1.0.0.tgz")
+MIRROR = lockfile("https://mirror.example/a/-/a-1.0.0.tgz")
+PLAIN_HTTP = lockfile("http://wrong.example/a/-/a-1.0.0.tgz")
+
+CONFIG_NAMES = ("package.json", ".lockfile-lintrc", ".lockfile-lintrc.json",
+                ".lockfile-lintrc.yaml", ".lockfile-lintrc.yml", ".lockfile-lintrc.js",
+                ".lockfile-lintrc.cjs", ".lockfile-lintrc.mjs", "lockfile-lint.config.js",
+                "lockfile-lint.config.cjs", "lockfile-lint.config.mjs")
+
+
+def config_text(name, rules):
+    """NAME's contents for the rules RULES."""
+    body = json.dumps(rules)
+    if name == "package.json":
+        return json.dumps({"name": "x", "lockfile-lint": rules}) + "\n"
+    if name.endswith(".mjs"):
+        return f"export default {body}\n"
+    if name.endswith("js"):
+        return f"module.exports = {body}\n"
+    return body + "\n"   # JSON is YAML too
+
+
+def broken_text(name):
+    if name.endswith("js"):
+        return "throw new Error('no configuration today')\n"
+    return "{ \"lockfile-lint\": [\n"
+
+
+HTTPS = {"validateHttps": True}
+OTHER = {"validateIntegrity": True}   # loads and starts a rule, and lets PLAIN_HTTP through
+
+
+def real(env):
+    """A repository whose lockfile-lint is this checkout's, run by a real node."""
+    tmp, e = env
+    assert REAL_ENGINE.is_file(), f"{REAL_ENGINE} is missing: run npm ci"
+    assert REAL_NODE, "no node to run the real lockfile-lint"
+    script(tmp / "machine/node", f'#!/bin/sh\nexec \'{REAL_NODE}\' "$@"\n')
+    w = repo(tmp, e)
+    engine_in(w, f'#!/bin/sh\nexec node \'{REAL_ENGINE}\' "$@"\n')
+    return tmp, e, w
+
+
+def verdict(tmp, e, w, lock=PLAIN_HTTP):
+    stage(e, w, "web/package-lock.json", lock)
+    p = direct(tmp, e, w, e["PATH"])
+    # lockfile-lint's debug lines never reach the person.
+    assert "loaded the following config" not in p.stdout + p.stderr, p.stderr
+    assert "invoking validator" not in p.stdout + p.stderr, p.stderr
+    return p
+
+
+def refused_as(p, *words):
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    for word in words:
+        assert word in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("name", CONFIG_NAMES)
+@pytest.mark.parametrize("lock,rc", [(MIRROR, 0), (PLAIN_HTTP, 1)], ids=["pass", "finding"])
+def test_control_a_good_configuration_governs(env, name, lock, rc):
+    tmp, e, w = real(env)
+    stage(e, w, f"web/{name}", config_text(name, HTTPS))
+    p = verdict(tmp, e, w, lock)
+    assert p.returncode == rc, (p.returncode, p.stdout, p.stderr)
+
+
+@pytest.mark.parametrize("name", CONFIG_NAMES)
+@pytest.mark.parametrize("kind", ["broken", "empty"])
+def test_a_configuration_that_is_not_loaded_refuses(env, name, kind):
+    tmp, e, w = real(env)
+    stage(e, w, f"web/{name}", broken_text(name) if kind == "broken" else "")
+    p = verdict(tmp, e, w)
+    refused_as(p, f"did not load web/{name}", "was not judged")
+
+
+def test_a_broken_package_json_beside_a_good_configuration_refuses(env):
+    tmp, e, w = real(env)
+    stage(e, w, "web/.lockfile-lintrc", config_text(".lockfile-lintrc", HTTPS))
+    stage(e, w, "web/package.json", broken_text("package.json"))
+    refused_as(verdict(tmp, e, w), "did not load web/package.json")
+
+
+@pytest.mark.parametrize("name", [".lockfile-lintrc.json", "package.json"])
+def test_an_untracked_configuration_refuses(env, name):
+    tmp, e, w = real(env)
+    (w / "web").mkdir()
+    (w / "web" / name).write_text(config_text(name, OTHER))
+    refused_as(verdict(tmp, e, w), f"web/{name}", "Git does not track it")
+
+
+@pytest.mark.parametrize("name", [".lockfile-lintrc.json", "package.json"])
+def test_a_configuration_changed_after_git_add_refuses(env, name):
+    tmp, e, w = real(env)
+    stage(e, w, f"web/{name}", config_text(name, HTTPS))
+    (w / "web" / name).write_text(config_text(name, OTHER))
+    refused_as(verdict(tmp, e, w), f"web/{name}", "stage it or restore it")
+
+
+@pytest.mark.parametrize("name", [".lockfile-lintrc.json", "package.json"])
+def test_a_configuration_staged_and_then_deleted_refuses(env, name):
+    tmp, e, w = real(env)
+    stage(e, w, f"web/{name}", config_text(name, HTTPS))
+    (w / "web" / name).unlink()
+    refused_as(verdict(tmp, e, w, NPM), f"web/{name}", "stage it or restore it")
+
+
+def test_an_untracked_configuration_at_the_repository_root_refuses(env):
+    tmp, e, w = real(env)
+    (w / ".lockfile-lintrc.json").write_text(config_text(".lockfile-lintrc.json", OTHER))
+    stage(e, w, "package-lock.json", PLAIN_HTTP)
+    refused_as(direct(tmp, e, w, e["PATH"]), ".lockfile-lintrc.json", "Git does not track it")
+
+
+def test_control_package_json_counts_by_its_key_alone(env):
+    tmp, e, w = real(env)
+    stage(e, w, "web/package.json", config_text("package.json", HTTPS))
+    (w / "web/package.json").write_text(json.dumps(
+        {"name": "renamed", "version": "2.0.0", "lockfile-lint": HTTPS}))
+    p = verdict(tmp, e, w, MIRROR)
+    assert p.returncode == 0, p.stderr
+
+
+@pytest.mark.parametrize("name,rules", [(".lockfile-lintrc.json", {"validateHtps": True}),
+                                        ("package.json", {"validateHtps": True}),
+                                        (".lockfile-lintrc.yaml", {}),
+                                        (".lockfile-lintrc.cjs", {}),
+                                        ("package.json", {}),
+                                        (".lockfile-lintrc", {"validateHttps": False})],
+                         ids=["misspelled", "misspelled-key", "empty-yaml", "empty-js",
+                              "empty-key", "rule-off"])
+def test_a_configuration_that_starts_no_rule_refuses(env, name, rules):
+    tmp, e, w = real(env)
+    stage(e, w, f"web/{name}", config_text(name, rules))
+    refused_as(verdict(tmp, e, w), f"web/{name}", "started no rule", '"validateHttps": true')
+
+
+def test_a_configuration_loaded_where_none_stands_refuses(env):
+    tmp, e, w = real(env)
+    # cosmiconfig reads a file of its own settings first, and takes a `lockfile-lint` key from it.
+    stage(e, w, "web/.config/config.json", json.dumps({"lockfile-lint": OTHER}))
+    refused_as(verdict(tmp, e, w), "web/.config/config.json", "was not judged")
+
+
+@pytest.mark.parametrize("value", ["*", "lockfile-lint", "-lockfile-lint"])
+def test_the_callers_debug_does_not_reach_it(env, value):
+    tmp, e, w = real(env)
+    e.update(DEBUG=value, DEBUG_HIDE_DATE="1", DEBUG_COLORS="0")
+    stage(e, w, "web/.lockfile-lintrc", config_text(".lockfile-lintrc", HTTPS))
+    p = verdict(tmp, e, w, MIRROR)
+    assert p.returncode == 0, p.stderr
+    assert "parsed the following options" not in p.stderr, p.stderr
+
+
+def test_a_debug_line_is_not_read_as_a_finding(env):
+    tmp, e, w = real(env)
+    stage(e, w, "web/.lockfile-lintrc",
+          json.dumps({**HTTPS, "note": "security issues detected!"}))
+    p = verdict(tmp, e, w, "not a lockfile {")
+    refused_as(p, "did not finish")
+
+
+def test_control_a_tracked_link_to_a_tracked_configuration_governs(env):
+    tmp, e, w = real(env)
+    stage(e, w, "shared.json", json.dumps(HTTPS))
+    (w / "web").mkdir()
+    (w / "web/.lockfile-lintrc.json").symlink_to("../shared.json")
+    run(e, w, "add", "web/.lockfile-lintrc.json")
+    p = verdict(tmp, e, w, MIRROR)
+    assert p.returncode == 0, p.stderr
+
+
+@pytest.mark.parametrize("case,said", [("untracked", "Git does not track it"),
+                                       ("changed", "stage it or restore it")])
+def test_a_link_to_a_configuration_the_commit_does_not_hold_refuses(env, case, said):
+    tmp, e, w = real(env)
+    (w / "shared.json").write_text(json.dumps(OTHER))
+    if case == "changed":
+        stage(e, w, "shared.json", json.dumps(HTTPS))
+        (w / "shared.json").write_text(json.dumps(OTHER))
+    (w / "web").mkdir()
+    (w / "web/.lockfile-lintrc.json").symlink_to("../shared.json")
+    run(e, w, "add", "web/.lockfile-lintrc.json")
+    refused_as(verdict(tmp, e, w), "web/.lockfile-lintrc.json", said)
+
+
+def test_control_a_broken_configuration_leaves_other_commits_alone(env):
+    tmp, e, w = real(env)
+    stage(e, w, "web/.lockfile-lintrc.json", broken_text(".lockfile-lintrc.json"))
+    p = commit(e, w)
+    assert p.returncode == 0, p.stderr
+
+
+@pytest.mark.parametrize("lock,rc", [(NPM, 0), (PLAIN_HTTP, 1)], ids=["pass", "finding"])
+def test_control_no_configuration_gets_the_hooks_own_rules(env, lock, rc):
+    tmp, e, w = real(env)
+    stage(e, w, "web/package.json", json.dumps({"name": "x"}))
+    p = verdict(tmp, e, w, lock)
+    assert p.returncode == rc, (p.returncode, p.stdout, p.stderr)
 
 
 if __name__ == "__main__":
