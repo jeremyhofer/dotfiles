@@ -37,6 +37,9 @@ so a changed lockfile went through the hook. A commit that stages a lockfile is 
 when the package's configuration:
 
 - is not tracked, or differs between the working tree and the index;
+- is a link that does not lead straight to a file in the repository;
+- stands beside settings of cosmiconfig itself: a `cosmiconfig` key in `package.json`,
+  `package.yaml` or a `.config/config.*` file;
 - is not loaded, or starts no rule.
 
 A broken `package.json` counts as a configuration. The commit is also refused where lockfile-lint
@@ -51,6 +54,10 @@ is a repository with a readable `package.json` and no configuration.
   none has its configuration refused.
 - A file that a configuration imports is still read from the working tree.
 - A configuration file whose line endings Git converts is refused. Staging it does not clear that.
+- A package folder whose path holds `%` with a letter, or `%%`, has its configuration refused.
+- A staged lockfile that is a link is now refused (exit 2). Stage a regular file. A lockfile that
+  changes from a link to a regular file is now judged. Both reach every repository, with or
+  without a lockfile-lint configuration.
 
 ## 2026-12-28 (`hook-launcher` and `git-lockfile-lint` start no mise shim; ACTION for a layer that uses `hook-launcher`, or a machine with no `node` below)
 
