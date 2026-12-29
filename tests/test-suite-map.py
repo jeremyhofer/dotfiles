@@ -153,6 +153,26 @@ def test_a_suite_reading_a_path_it_does_not_claim_is_1_and_refs_clears_it(home, 
     assert run(home, "check", repo).returncode == 0
 
 
+@pytest.mark.parametrize("text", ["cat home/bin/b", "cat bin/b", "run executable_tool"])
+def test_a_layer_that_moved_below_a_source_folder_is_judged_as_before(home, repo, text):
+    (repo / "home").mkdir()
+    (repo / ".chezmoiroot").write_text("home\n")
+    git(repo, "mv", "bin", "private_dot_local", "home/")
+    (repo / "tests/coverage.map").write_text("""\
+core core.sh .chezmoiroot
+test-a.sh  home/bin/a
+test-b.py  home/bin/b* home/private_dot_local/bin/executable_tool
+tree test-t.sh home/bin/*
+exempt skip/** tests/coverage.map
+""")
+    git(repo, "add", "-A")
+    assert run(home, "check", repo).returncode == 0
+    append(repo / "tests/test-a.sh", text + "\n")
+    out = run(home, "check", repo)
+    assert out.returncode == 1, out.stderr
+    assert "unclaimed read: test-a.sh names home/" in out.stdout
+
+
 @pytest.mark.parametrize("line, message", [
     ("test-gone.sh bin/a", "names no suite in tests/: test-gone.sh"),
     ("tree test-gone.sh bin/a", "names no suite in tests/: test-gone.sh"),

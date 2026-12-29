@@ -491,6 +491,9 @@ function buildProjects(root) {
 //   * unclaimed read: a suite whose text names a tracked path outside tests/ (`dir/file`, or a tool
 //     as `executable_<name>`) that its own lines and the core do not cover. A name that is only
 //     fixture text is declared with `refs`.
+// Where .chezmoiroot names a source folder, a file below it counts by its whole path and by its path
+// below that folder, so a suite may name `bin/x` or `home/bin/x`. A file directly below it counts
+// too, though one at the top of the repository does not.
 // A name counts only whole: not inside a longer path or word.
 function namesWhole(text, word) {
   let from = 0;
@@ -529,8 +532,21 @@ function unplacedPaths(root, paths, suitesOf) {
   return { directories, unclaimed };
 }
 
+// The folder .chezmoiroot names, with a slash, or '' for the top: as the index holds it, like the
+// tracked files, and with the space around it left out, as chezmoi reads it.
+function sourceFolder(root, tracked) {
+  if (!tracked.includes('.chezmoiroot')) return '';
+  const text = execFileSync('git', ['cat-file', 'blob', ':.chezmoiroot'], { cwd: root, encoding: 'utf8' }).trim();
+  const folder = path.posix.join(text, '/');
+  if (folder === './' || text === '') return '';
+  if (!tracked.some((p) => p.startsWith(folder))) fail('.chezmoiroot names a folder with no tracked file: ' + text);
+  return folder;
+}
+
 function coverageFindings(root, suitesOf) {
   const { suites, entries, tracked } = readMap(root, suitesOf);
+  const source = sourceFolder(root, tracked);
+  const below = (p) => (source && p.startsWith(source) ? p.slice(source.length) : p);
   const findings = [];
   for (const p of tracked) {
     if (!claimed(suites, entries, p)) findings.push('unclaimed: ' + p + ' -- no suite claims it and no exemption names it');
@@ -540,8 +556,10 @@ function coverageFindings(root, suitesOf) {
     const text = fs.readFileSync(path.join(root, 'tests', s), 'utf8');
     const covers = entries.filter((e) => e.kind === 'core' || (e.owner === s && e.kind !== 'exempt'));
     for (const p of named) {
-      const tool = p.startsWith('private_dot_local/bin/executable_') ? p.slice(p.lastIndexOf('/') + 1) : null;
-      if (!namesWhole(text, p) && !(tool && namesWhole(text, tool))) continue;
+      const inner = below(p);
+      const tool = inner.startsWith('private_dot_local/bin/executable_') ? p.slice(p.lastIndexOf('/') + 1) : null;
+      // The path below the source folder is also found inside the whole one, since `/` ends a name.
+      if (!namesWhole(text, inner) && !(tool && namesWhole(text, tool))) continue;
       if (!covers.some((e) => e.re.test(p))) {
         findings.push('unclaimed read: ' + s + ' names ' + p + ' but does not claim it (claim it, or `refs` if it is fixture text)');
       }

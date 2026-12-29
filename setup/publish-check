@@ -18,17 +18,30 @@
 # Exit: 0 every check passed (or nothing to publish); 1 a check failed; 2 a check could not be made,
 # in which case no line printed before it should be believed.
 #
-# WHAT "DEPLOYED" MEANS (check 4). Each path a commit adds, deletes or renames (the new name, for a
-# rename) that deploys to a machine must be NAMED in a line this range adds to CHANGELOG.md: the tool
-# name for a bin tool, the skill name for a skill directory, else the basename without chezmoi
-# prefixes and .tmpl (the name without its extension also counts). A path is NOT deployed when any of these holds:
-#   - it is under tests/, docs/ or setup/;
-#   - its first component starts with a dot (chezmoi never deploys a source path that is not
-#     `dot_`-prefixed, so .githooks and .gitignore stay in the repository);
+# THE SOURCE FOLDER is what chezmoi reads: the folder that .chezmoiroot names, or else the top. A
+# commit is judged with its own .chezmoiroot and .chezmoiignore, and what it deletes with its parent's.
+#
+# WHAT "DEPLOYED" MEANS (check 4). Each path a commit adds or deletes (so both names of a rename) that
+# deploys to a machine must be NAMED in a line this range adds to CHANGELOG.md: the tool name for a
+# bin tool, the skill name for a skill directory, else the basename without chezmoi prefixes and
+# .tmpl (the name without its extension also counts). A path is NOT deployed when any of these holds:
+#   - .chezmoiroot names a folder, and it is outside that folder;
+#   - there is no .chezmoiroot, and it is under tests/, docs/ or setup/. Below a source folder
+#     these three are folders like any other;
+#   - its first component below the source folder starts with a dot (chezmoi never deploys a source path
+#     that is not `dot_`-prefixed), .chezmoiscripts/ aside, whose scripts run;
 #   - it matches a pattern in the UNCONDITIONAL head of .chezmoiignore, the lines before the first
 #     template directive. Lines after that sit inside OS or domain conditions, and a path ignored
 #     on one machine still deploys on another, so they do not exempt it.
 # The patterns are read from the file rather than listed here, so the two cannot drift apart.
+#
+# A PATH THAT ONLY MOVED needs no line: one commit deletes and adds it, it is the same path once the
+# source folder and .chezmoiscripts/ are taken off, and it deploys both before and after. Where a
+# commit changes the source folder itself, a file it does not touch can start or stop deploying, so
+# the whole trees before and after are compared.
+#
+# A wrong source folder would find few files or none and pass, so the tools and skills found below it
+# must be all that the commit tracks, or the check stops with 2.
 #
 # POSIX sh and BSD userland only.
 set -u
@@ -47,7 +60,7 @@ while [ $# -gt 0 ]; do
     --remote) [ $# -ge 2 ] || cannot "--remote needs a name"; remote=$2; shift 2 ;;
     --skip-tests) skip_tests=1; shift ;;
     --changelog-only) changelog_only=1; shift ;;
-    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,46p' "$0"; exit 0 ;;
     *) printf 'publish-check: unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -128,23 +141,87 @@ if [ ! -s "$work/commits" ] && ! git rev-list -n1 "$range" 2>/dev/null | grep -q
 fi
 note "$(git rev-list --count "$range") commit(s) to publish"
 
-# 4. Changelog coverage: every added, deleted or renamed deployed path is NAMED in the lines the
+# Paths are read with core.quotePath off: a quoted name would not start with the source folder.
+g() { git -c core.quotePath=false "$@"; }
+
+# source_of <commit>: set src to its source folder with a slash, or to nothing for the top.
+source_of() {
+  src=""
+  g ls-tree --name-only "$1" -- .chezmoiroot > "$work/root" 2>/dev/null || cannot "cannot read commit $1"
+  [ -s "$work/root" ] || return 0
+  git show "$1:.chezmoiroot" > "$work/root" 2>/dev/null || cannot "cannot read .chezmoiroot of $1"
+  # chezmoi takes the whole file, without the space around it.
+  src=$(tr -d '\r' < "$work/root" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d')
+  while :; do
+    case $src in ./*) src=${src#./} ;; *?/) src=${src%/} ;; *) break ;; esac
+  done
+  case $src in
+    ''|.) src=""; return 0 ;;
+    /*|..|../*|*/..|*/../*|*'\'*|*"
+"*) cannot ".chezmoiroot of $1 names no folder below the top: $src" ;;
+  esac
+  src=$src/
+}
+
+# rules_of <commit> <file>: set src, and write the unconditional patterns of its .chezmoiignore.
+rules_of() {
+  source_of "$1"
+  : > "$2"
+  g ls-tree --name-only "$1" -- "${src}.chezmoiignore" > "$work/has" || cannot "cannot read commit $1"
+  [ -s "$work/has" ] || return 0
+  git show "$1:${src}.chezmoiignore" > "$work/ignore.raw" 2>/dev/null || cannot "cannot read .chezmoiignore of $1"
+  awk '/^[[:space:]]*\{\{/ {exit} /^[[:space:]]*(#|$)/ {next} {print}' "$work/ignore.raw" > "$2"
+}
+
+# The source folder of HEAD is the right one: it has a .chezmoiignore, and holds every tool and skill.
+source_of HEAD
+g ls-tree -r --name-only HEAD > "$work/tree" 2>/dev/null || cannot "cannot list HEAD"
+grep -qxF -- "${src}.chezmoiignore" "$work/tree" || cannot "${src}.chezmoiignore is not in HEAD"
+awk -v s="$src" 'substr($0, 1, length(s)) == s { print substr($0, length(s) + 1) }' "$work/tree" > "$work/below"
+sed -n -e 's|^private_dot_local/bin/executable_\([^/]*\)$|\1|p' \
+  -e 's|^dot_local/bin/executable_\([^/]*\)$|\1|p' "$work/below" > "$work/tools"
+sed -n 's|^dot_claude/skills/\([^/]*\)/SKILL\.md$|\1|p' "$work/below" | sort > "$work/skills"
+# all_found <what> <file> <pattern>: the names in <file> are as many as the tracked paths that match.
+# The starter kit holds an example of a tool, and is no part of any source folder.
+all_found() {
+  has=$(wc -l < "$2" | tr -d ' ')
+  all=$(grep -v '^overlay-skeleton/' "$work/tree" | grep -cE "$3")
+  [ "$has" -eq "$all" ] || cannot "$has of the $all $1 that HEAD tracks are below its source folder (${src:-the top}). See .chezmoiroot"
+}
+all_found tools "$work/tools" '(^|/)bin/executable_[^/]*$'
+all_found skills "$work/skills" '(^|/)skills/[^/]*/SKILL\.md$'
+head_src=$src
+
+# 4. Changelog coverage: every added or deleted deployed path is NAMED in the lines the
 # range adds to CHANGELOG.md. A date rule would let one recent heading "cover" older work.
 # The CHANGELOG-<month>.md archives are not read: moved text would count as newly added.
-git show HEAD:.chezmoiignore > "$work/ignore.raw" 2>/dev/null || cannot ".chezmoiignore is not in HEAD"
-awk '/^[[:space:]]*\{\{/ {exit} /^[[:space:]]*(#|$)/ {next} {print}' "$work/ignore.raw" > "$work/ignore"
 
+# deployed <path> <source folder> <patterns>: does it deploy? Sets rel, the path that a move keeps.
 deployed() {
-  p=$1
-  case $p in tests/*|docs/*|setup/*|.*) return 1 ;; esac
+  p=$1; rel=$1
+  case $p in \"*) cannot "a name that git prints in quotes can't be judged: $p" ;; esac
+  if [ -n "$2" ]; then
+    case $p in "$2"*) p=${p#"$2"} ;; *) return 1 ;; esac
+  else
+    case $p in tests/*|docs/*|setup/*) return 1 ;; esac
+  fi
+  rel=${p#.chezmoiscripts/}
+  case $rel in .*) return 1 ;; esac
   while IFS= read -r pat; do
     case $pat in
       */) case $p in "$pat"*) return 1 ;; esac ;;
       *) case $p in $pat) return 1 ;; esac
          case $p in "$pat"/*) return 1 ;; esac ;;
     esac
-  done < "$work/ignore"
+  done < "$3"
   return 0
+}
+
+# landing <paths> <source folder> <patterns>: "<rel><tab><path>" for each path that deploys.
+landing() {
+  while IFS= read -r one; do
+    deployed "$one" "$2" "$3" && printf '%s\t%s\n' "$rel" "$one"
+  done < "$1"
 }
 
 # The token a changelog line must mention for a path: the tool name for a bin tool, the skill name
@@ -170,14 +247,26 @@ token_of() {
 }
 
 : > "$work/need"
+nothing=$(git hash-object -t tree /dev/null) || cannot "git cannot name the empty tree"
 while IFS= read -r c; do
-  git diff-tree --no-commit-id --name-status -r -M --diff-filter=ADR "$c" > "$work/changes"
-  while IFS= read -r line; do
-    st=${line%%	*}; paths=${line#*	}
-    case $st in R*) old=${paths%%	*}; new=${paths#*	}; deployed "$old" || deployed "$new" || continue; p=$new ;;
-      *) p=$paths; deployed "$p" || continue ;; esac
-    printf '%s\t%s\n' "$c" "$p" >> "$work/need"
-  done < "$work/changes"
+  parent=$(git rev-parse -q --verify "$c^") || parent=$nothing
+  rules_of "$parent" "$work/ignore.old"; old_src=$src
+  rules_of "$c" "$work/ignore.new"
+  if [ "$old_src" = "$src" ]; then
+    g diff-tree --name-only -r --no-renames --diff-filter=D "$parent" "$c" > "$work/old" || cannot "cannot compare $c"
+    g diff-tree --name-only -r --no-renames --diff-filter=A "$parent" "$c" > "$work/new" || cannot "cannot compare $c"
+  else
+    g ls-tree -r --name-only "$parent" > "$work/old" || cannot "cannot list $parent"
+    g ls-tree -r --name-only "$c" > "$work/new" || cannot "cannot list $c"
+  fi
+  landing "$work/old" "$old_src" "$work/ignore.old" > "$work/old.lands"
+  landing "$work/new" "$src" "$work/ignore.new" > "$work/new.lands"
+  # What deploys on one side alone. A path on both sides only moved, or did not change.
+  for side in "new old" "old new"; do
+    awk -F '\t' -v c="$c" -v other="$work/${side% *}.lands" '
+      BEGIN { while ((getline line < other) > 0) { sub(/\t.*/, "", line); there[line] = 1 } }
+      !($1 in there) { print c "\t" $0 }' "$work/${side#* }.lands" >> "$work/need"
+  done
 done < "$work/commits"
 
 if [ ! -s "$work/need" ]; then
@@ -185,8 +274,8 @@ if [ ! -s "$work/need" ]; then
 else
   git diff "$remote/main" HEAD -- CHANGELOG.md | sed -n 's/^+\([^+].*\)$/\1/p;s/^+$//p' > "$work/added"
   : > "$work/seen"; uncovered=0
-  while IFS="	" read -r c p; do
-    token_of "$p" > "$work/toks"
+  while IFS="	" read -r c rel p; do
+    token_of "$rel" > "$work/toks"
     first=$(sed -n 1p "$work/toks")
     grep -qxF "$first" "$work/seen" && continue
     covered=0
@@ -211,15 +300,14 @@ if [ "$changelog_only" -eq 1 ]; then
 fi
 
 # 5. Tool inventory: every installed bin tool is named in backticks in tooling.md.
-git show HEAD:dot_claude/tooling.md > "$work/tooling" 2>/dev/null || cannot "dot_claude/tooling.md is not in HEAD"
-git ls-tree -r --name-only HEAD | sed -n \
-  -e 's|^private_dot_local/bin/executable_||p' \
-  -e 's|^dot_local/bin/executable_||p' | sort -u > "$work/tools"
+inventory=${head_src}dot_claude/tooling.md
+git show "HEAD:$inventory" > "$work/tooling" 2>/dev/null || cannot "$inventory is not in HEAD"
+sort -u -o "$work/tools" "$work/tools"
 missing=0
 while IFS= read -r name; do
   [ -n "$name" ] || continue
   if ! grep -qF "\`$name\`" "$work/tooling"; then
-    [ "$missing" -eq 0 ] && bad inventory "installed to ~/.local/bin but not named in backticks in dot_claude/tooling.md:"
+    [ "$missing" -eq 0 ] && bad inventory "installed to ~/.local/bin but not named in backticks in $inventory:"
     missing=1; note "$name"
   fi
 done < "$work/tools"
@@ -232,10 +320,9 @@ awk '/^###+ Skills: `~\/\.dotlocal\/skills\//{s=1; next} s && /^###/{exit} s' "$
   | sed -e 's/^.*Currently://' -e 's/\.[[:space:]].*$//' \
   | grep -o '`[^`]*`' | tr -d '`' | sort -u > "$work/listed"
 [ -s "$work/listed" ] || cannot "no 'Currently:' skill list under the Skills fragment heading of docs/reference/private-layer.md"
-git ls-tree -r --name-only HEAD | sed -n 's|^dot_claude/skills/\([^/]*\)/SKILL\.md$|\1|p' | sort > "$work/skills"
 : > "$work/readers"
 while IFS= read -r s; do
-  git show "HEAD:dot_claude/skills/$s/SKILL.md" | grep -qF "~/.dotlocal/skills/$s.md" && printf '%s\n' "$s" >> "$work/readers"
+  git show "HEAD:${head_src}dot_claude/skills/$s/SKILL.md" | grep -qF "~/.dotlocal/skills/$s.md" && printf '%s\n' "$s" >> "$work/readers"
 done < "$work/skills"
 bad_frag=0
 while IFS= read -r s; do
@@ -246,7 +333,7 @@ done < "$work/readers"
 while IFS= read -r s; do
   grep -qx "$s" "$work/skills" && continue
   [ "$bad_frag" -eq 0 ] && bad fragments "skill list in docs/reference/private-layer.md is out of step:"
-  bad_frag=1; note "'$s' is in the 'Currently:' list but dot_claude/skills/$s/SKILL.md does not exist"
+  bad_frag=1; note "'$s' is in the 'Currently:' list but ${head_src}dot_claude/skills/$s/SKILL.md does not exist"
 done < "$work/listed"
 [ "$bad_frag" -eq 0 ] && ok "skill fragment list matches the skills that read a fragment"
 

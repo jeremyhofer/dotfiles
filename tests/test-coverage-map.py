@@ -253,6 +253,84 @@ def test_a_tool_named_by_its_file_name_counts_as_named(fixture):
     assert "test-a.sh names private_dot_local/bin/executable_tool" in out.stdout
 
 
+@pytest.fixture
+def moved(fixture):
+    """The fixture in the other form: what chezmoi reads lies below the folder .chezmoiroot names."""
+    (fixture / "home").mkdir()
+    (fixture / ".chezmoiroot").write_text("home\n")
+    git(fixture, "mv", "bin", "private_dot_local", "home/")
+    cover = fixture / "tests" / "coverage.map"
+    cover.write_text(cover.read_text().replace("bin/a", "home/bin/a").replace("bin/b", "home/bin/b")
+                     .replace("tree test-t.sh bin/*", "tree test-t.sh home/bin/*")
+                     .replace(" private_dot_local", " home/private_dot_local") + "core .chezmoiroot\n")
+    git(fixture, "add", "-A")
+    return fixture
+
+
+def test_a_moved_fixture_passes(moved):
+    out = check(moved)
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("text, named", [
+    ("cat home/bin/b", "home/bin/b"),
+    ("cat bin/b", "home/bin/b"),
+    ("run executable_tool", "home/private_dot_local/bin/executable_tool"),
+    ("run private_dot_local/bin/executable_tool", "home/private_dot_local/bin/executable_tool"),
+])
+def test_a_moved_file_is_named_by_either_path_and_by_its_tool_s_name(moved, text, named):
+    append(moved / "tests" / "test-a.sh", text + "\n")
+    out = check(moved)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert f"test-a.sh names {named} but does not claim it" in out.stdout
+    append(moved / "tests" / "coverage.map", f"refs test-a.sh {named}\n")
+    assert check(moved).returncode == 0
+
+
+@pytest.mark.parametrize("text", ["cat home/bin/b", "cat bin/b", "run executable_tool"])
+def test_a_file_moved_back_is_named_by_either_path_too(fixture, text):
+    append(fixture / "tests" / "test-a.sh", text + "\n")
+    out = check(fixture)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "unclaimed read: test-a.sh names" in out.stdout
+
+
+@pytest.mark.parametrize("text", ["cat home/dot_rc", "cat dot_rc"])
+def test_a_file_directly_below_the_source_folder_counts_and_one_at_the_top_does_not(moved, text):
+    for at in ("dot_rc", "home/dot_rc"):
+        (moved / at).write_text("x\n")
+    append(moved / "tests" / "coverage.map", "test-b.sh dot_rc home/dot_rc\n")
+    append(moved / "tests" / "test-a.sh", text + "\n")
+    git(moved, "add", "-A")
+    out = check(moved)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert out.stdout.count("unclaimed read:") == 1
+    assert "test-a.sh names home/dot_rc but" in out.stdout
+
+
+def test_the_staged_source_folder_is_the_one_read(moved):
+    append(moved / "tests" / "test-a.sh", "cat bin/b\n")
+    (moved / ".chezmoiroot").write_text("elsewhere\n")
+    assert "names home/bin/b" in check(moved).stdout
+
+
+@pytest.mark.parametrize("content", ["nowhere\n", "../home\n", "/home\n", "home\nbin\n"])
+def test_a_source_folder_that_holds_nothing_here_is_exit_2(moved, content):
+    (moved / ".chezmoiroot").write_text(content)
+    git(moved, "add", ".chezmoiroot")
+    out = check(moved)
+    assert out.returncode == 2, out.stdout
+    assert ".chezmoiroot" in out.stderr
+
+
+@pytest.mark.parametrize("content", ["\n home/ \n", "./home", ".", ""])
+def test_the_source_folder_is_read_as_chezmoi_reads_it(moved, content):
+    (moved / ".chezmoiroot").write_text(content)
+    git(moved, "add", ".chezmoiroot")
+    out = check(moved)
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
 def test_a_name_inside_a_longer_word_is_not_a_name(fixture):
     append(fixture / "tests" / "test-a.sh", "echo xbin/b bin/bb\n")
     assert check(fixture).returncode == 0
