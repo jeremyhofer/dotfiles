@@ -322,13 +322,13 @@ def test_a_strict_guard_lets_the_skeletons_new_files_be_committed(layer):
         shutil.copy(layer.src / rel, home)
     bindir = layer.home / "bin"
     bindir.mkdir()
-    (bindir / "fleet-decl").symlink_to(layer.base / "private_dot_local/bin/executable_fleet-decl")
+    (bindir / "fleet-decl").symlink_to(layer.base / source_path("private_dot_local/bin/executable_fleet-decl"))
     env = dict(layer.env, PATH="%s:%s" % (bindir, layer.env["PATH"]))
 
     def guard():
         for argv in (["git", "init", "-q"], ["git", "add", "-A"]):
             subprocess.run(argv, cwd=layer.src, env=env, check=True)
-        return subprocess.run([sys.executable, str(layer.base / "private_dot_local/bin/executable_leak-guard"), "pre-commit"],
+        return subprocess.run([sys.executable, str(layer.base / source_path("private_dot_local/bin/executable_leak-guard")), "pre-commit"],
                               cwd=layer.src, env=env, capture_output=True, text=True)
 
     done = guard()
@@ -696,7 +696,7 @@ def two_tools(tmp_path, base, monkeypatch):
     (tmp_path / "managed").mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("SANDBOX_LOCK_MANAGED_DIR", str(tmp_path / "managed"))
-    lock = load("sandbox_lock", base / "private_dot_local/bin/executable_sandbox-lock")
+    lock = load("sandbox_lock", base / source_path("private_dot_local/bin/executable_sandbox-lock"))
     doctor = load("overlay_doctor", base / "setup/overlay-doctor")
     files = {"settings": str(home / ".claude/settings.json"), "list": str(tmp_path / "list.json")}
 
@@ -978,7 +978,7 @@ def own_base(tmp_path, base):
                "dot_claude/skills/asks/SKILL.md": "Read ~/.dotlocal/skills/asks.md and ~/.dotlocal/skills/gone.md.\n",
                "dot_config/demo/shared.conf": "base\n", "private_dot_demo/a": "base\n",
                "private_dot_ext/a": "base\n",
-               "dot_kept/below/b": "base\n", ".chezmoiremove": ".old-base\n"})
+               "dot_kept/below/b": "base\n", source_path(".chezmoiremove"): ".old-base\n"})
     return made
 
 
@@ -988,7 +988,6 @@ def with_faults(layer):
         "dot_config/demo/shared.conf": "layer\n",                             # both layers have it
         "dot_demo/b": "layer\n",                                              # the base's is private_
         "exact_dot_kept/c": "layer\n", "exact_dot_mine/d": "layer\n",         # the first deletes the base's
-        ".chezmoiremove": ".old-layer\n",
         ".chezmoiexternal.toml": '[".ext/thing"]\n    type = "git-repo"\n',
         "dot_dotlocal/skills/asks.md": "private\n",
         "dot_dotlocal/worktrunk.toml": "", "dot_dotlocal/mise/miserc.extra.toml": "",
@@ -1003,6 +1002,7 @@ def with_faults(layer):
         "Devel/mani.yaml.tmpl": "projects:\n  a:\n    canonicalDuties: claude/seats/duties/a.md\n",
         "dot_dotlocal/claude/seats/duties/a.md": "FIXME(seat-duties)\n",
     })
+    (layer.src / ".chezmoiremove").write_text(".old-layer\n")
     (layer.src / "run_onchange_after_generate-worktrunk-config.sh.tmpl").write_text("#!/bin/sh\n")
     add(layer.src, {".chezmoiignore": "off.sh\n"})
     layer.edit("dot_gitignore_global", "\n.worktrees/\n", "\n")
@@ -1126,7 +1126,7 @@ def hook_reads(layer, top):
     git = ["git", "-C", str(top), "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"]
     run = lambda argv: subprocess.run(argv, env=layer.env, capture_output=True, text=True)
     assert run(git + ["add", "-A"]).returncode == 0
-    made = run(["sh", str(layer.base / "private_dot_local" / "bin" / "executable_install-test-gate"), str(top),
+    made = run(["sh", str(layer.base / source_path("private_dot_local") / "bin" / "executable_install-test-gate"), str(top),
                 "--label", "t", "--skip-var", "SKIP_T", "--paths", "^never$"])
     assert made.returncode == 0, made.stderr
     done = run(git + ["commit", "-qm", "change"])

@@ -781,7 +781,7 @@ class Applied:
         self.steps = {}
         source = clone_base(scratch)
         self.archives = {} if options.download else planted_archives()
-        pins = source / ".chezmoidata.yaml"
+        pins = source / source_path(".chezmoidata.yaml")
         pins.write_text(own_pins(pins.read_text(), self.archives))
         if not options.download:
             stand_in_for_the_pins_check(source, scratch.standins)

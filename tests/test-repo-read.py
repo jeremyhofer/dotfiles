@@ -810,14 +810,14 @@ class PrivateFolder(Fixture):
 
     def test_no_sandbox_grant_of_the_base_covers_the_state_folder(self):
         folder, root = "~/.local/state/repo-read", os.path.join(HERE, "..")
-        with open(os.path.join(root, ".chezmoidata", "sandbox-grants.toml"), "rb") as fh:
+        with open(os.path.join(root, source_path(".chezmoidata"), "sandbox-grants.toml"), "rb") as fh:
             rows = tomllib.load(fh)["sandboxGrants"]
         over = [r for r in rows if r["kind"] == "write" and r["inSession"] and (
             (folder + "/").startswith(r["value"].rstrip("/") + "/") or r["value"].startswith(folder + "/"))]
         self.assertEqual(over, [])
         self.assertEqual([(r["inSession"], r.get("keptOut")) for r in rows if r["tool"] == "repo-read"],
                          [(False, True)])
-        with open(os.path.join(root, "dot_claude", "modify_settings.json.tmpl")) as fh:
+        with open(os.path.join(root, source_path("dot_claude/modify_settings.json.tmpl"))) as fh:
             base = fh.read().split("base=$(cat <<EOF", 1)[1].split("\nEOF\n", 1)[0]
         self.assertNotIn("allowWrite", base)
 

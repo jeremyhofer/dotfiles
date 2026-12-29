@@ -340,10 +340,10 @@ def test_the_suite_passes_a_tree_whose_one_fault_is_the_named_exceptions(tree):
 
 
 @pytest.mark.parametrize("rel,text", [
-    ("private_dot_local/share/other/helper.py", "import tomllib\n"),
-    ("private_dot_local/libexec/executable_tool", "#!/usr/bin/python3 -I\nimport tomllib\n"),
-    ("dot_claude/hooks/executable_hook", "#!/usr/bin/env python3\nimport tomllib\n"),
-    ("private_Library/x/run.py", "import tomllib\n"),
+    (source_path("private_dot_local/share/other/helper.py"), "import tomllib\n"),
+    (source_path("private_dot_local/libexec/executable_tool"), "#!/usr/bin/python3 -I\nimport tomllib\n"),
+    (source_path("dot_claude/hooks/executable_hook"), "#!/usr/bin/env python3\nimport tomllib\n"),
+    (source_path("private_Library/x/run.py"), "import tomllib\n"),
 ])
 def test_the_suite_hands_over_every_deployed_python_file(tree, rel, text):
     (tree / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -353,9 +353,9 @@ def test_the_suite_hands_over_every_deployed_python_file(tree, rel, text):
 
 
 @pytest.mark.parametrize("rel,text", [
-    ("private_dot_local/share/other/run", "#!/usr/bin/env -S uv run --script\nimport tomllib\n"),
-    ("private_dot_local/share/other/run.py", "#!/usr/bin/env -S uv run --script\nimport tomllib\n"),
-    ("private_dot_local/share/other/run.sh", "#!/bin/sh\n# import tomllib\n"),
+    (source_path("private_dot_local/share/other/run"), "#!/usr/bin/env -S uv run --script\nimport tomllib\n"),
+    (source_path("private_dot_local/share/other/run.py"), "#!/usr/bin/env -S uv run --script\nimport tomllib\n"),
+    (source_path("private_dot_local/share/other/run.sh"), "#!/bin/sh\n# import tomllib\n"),
     ("overlay-skeleton/x.py", "import tomllib\n"),
 ])
 def test_the_suite_leaves_out_what_brings_its_own_python_or_is_not_deployed(tree, rel, text):

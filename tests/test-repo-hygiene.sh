@@ -78,7 +78,7 @@ if command -v chezmoi >/dev/null 2>&1; then
     | (cd "$root" && xargs -0 sh -c 'd=$1; shift; for f; do [ -e "$f" ] || [ -L "$f" ] || continue; mkdir -p "$d/$(dirname "$f")"; cp -P "$f" "$d/$f"; done' _ "$hyg/src")
   # The files under test exist in a fresh checkout too, but node_modules/ is never tracked: stand one in.
   mkdir -p "$hyg/src/node_modules/x" && : > "$hyg/src/node_modules/x/index.js"
-  rm -f "$hyg/src"/.chezmoiexternal*
+  rm -f "$hyg/src/${SOURCE_DIR}.chezmoiexternal"*
   printf '[data]\n    domain = "home"\n' > "$hyg/c.toml"
   if ! managed=$(chezmoi --source "$hyg/src" --config "$hyg/c.toml" --destination "$hyg/home" \
        --cache "$hyg/cache" --persistent-state "$hyg/state.boltdb" managed --include files 2>"$hyg/err"); then

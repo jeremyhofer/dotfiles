@@ -6,10 +6,21 @@
 """A test never types the path of a file that chezmoi deploys: it builds it from tests/source_dir.py.
 
 The folder those files sit in is named once, so that moving it changes one line. Found is a path
-that is joined to the checkout (a variable made from __file__ or $0, or a copy of the checkout), and
-a bare word that names a tracked file or folder of this checkout. A path joined to anything else
-belongs to a fixture's own made-up repository, and a string with a space in it is a message: neither
-is found. EXCEPTIONS lists what is found and stays, each with its reason.
+that is joined to the checkout (a variable made from __file__ or $0, or a copy of it), and a bare
+word that names a tracked file or folder of this checkout. A copy of it is what copy_source makes
+or what a function in COPIERS returns. EXCEPTIONS lists what is found and stays, each with its
+reason.
+
+A pass is not proof that no typed path is left. A path joined to anything else is taken for a
+made-up repository's, and a string with a space in it for a message. The check does not see:
+- a root that comes from a fixture's parameter, or that is the target of copytree
+- a path in a string with spaces, or one built by `%` or `.format`
+- a path with `./` or `$(dirname "$0")/..` before it
+- a path from a loop variable, or in `HEAD:<path>`, `git rev-parse`, `BASH_SOURCE`, a brace list or
+  a second variable for the same root
+- a run script behind the source folder's name in place of the scripts folder's
+- an untracked glob
+- a new real use of an excepted path in the same file
 """
 import ast
 import re
@@ -46,7 +57,7 @@ EXCEPTIONS = {
     "test-nested-data-cli.py": dict.fromkeys(
         (".chezmoiignore", ".chezmoiremove", ".chezmoi.toml.tmpl", ".chezmoidata.yaml", ".chezmoitemplates",
          ".chezmoidata"), MADE_UP),
-    "test-overlay-checks.py": dict.fromkeys((".chezmoiremove", ".chezmoiignore", "dot_claude/"), MADE_UP),
+    "test-overlay-checks.py": dict.fromkeys((".chezmoiignore", "dot_claude/"), MADE_UP),
     "test-overlay-doctor.sh": {"private_dot_local": MADE_UP},
     "test-pre-commit-trigger.sh": dict.fromkeys(
         ("dot_claude/modify_settings.json.tmpl", "dot_gitconfig", "dot_zshrc.tmpl", ".chezmoi.toml.tmpl"), MADE_UP),
@@ -78,6 +89,8 @@ def deployed(root=ROOT):
 # Calls whose result is still a path of what they are given.
 CARRIES = {"Path", "PurePath", "PurePosixPath", "str", "fspath", "join", "joinpath", "dirname", "abspath",
            "realpath", "normpath", "resolve", "absolute", "chezmoi_source", "copy_source", "with_name"}
+# Functions that copy this checkout and return the copy, whatever they are given.
+COPIERS = {"source_copy", "scratch_source", "clone_base", "fixture_repository"}
 
 
 def called(node):
@@ -99,6 +112,8 @@ def rooted(node, roots):
         return any(rooted(v, roots) for v in node.values)
     if isinstance(node, ast.JoinedStr):
         return any(rooted(v.value, roots) for v in node.values[:1] if isinstance(v, ast.FormattedValue))
+    if isinstance(node, ast.Call) and called(node) in COPIERS:
+        return True
     if isinstance(node, ast.Call) and called(node) in CARRIES:
         inner = list(node.args) + ([node.func.value] if isinstance(node.func, ast.Attribute) else [])
         return any(rooted(a, roots) for a in inner)
@@ -108,8 +123,10 @@ def rooted(node, roots):
 def descended(node):
     """Does the path NODE already go below the top of the checkout? A name joined to it is then no
     source entry: below the source folder, or in another folder of the checkout."""
-    asked = {id(n) for call in ast.walk(node) if isinstance(call, ast.Call) and called(call) in ("get", "getenv")
-             for n in call.args[:1]}
+    calls = [n for n in ast.walk(node) if isinstance(n, ast.Call)]
+    # Not parts of the path: the name of a variable that is asked for, and what a copier is given.
+    asked = {id(n) for call in calls if called(call) in ("get", "getenv") for n in call.args[:1]}
+    asked |= {id(n) for call in calls if called(call) in COPIERS for arg in call.args for n in ast.walk(arg)}
     return any((isinstance(n, ast.Call) and called(n) == "source_path")
                or (isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in asked
                    and n.value.strip("/") not in ("", ".", "..", "../.."))
@@ -121,6 +138,9 @@ def checkout_names(tree):
     roots = {"ROOT", "REPO"}
     assigns = [(t, n.value) for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value
                for t in (n.targets if isinstance(n, ast.Assign) else [n.target])]
+    # `folder, root = a, b` gives each name its own value.
+    assigns = [pair for t, v in assigns for pair in (zip(t.elts, v.elts) if isinstance(t, ast.Tuple)
+               and isinstance(v, ast.Tuple) else [(t, v)])]
     while True:
         more = {ast.unparse(t) for t, v in assigns if rooted(v, roots) and not descended(v)}
         # The folder a copy of the checkout is made in.
@@ -254,6 +274,10 @@ PLANTED = {
     "planted.py": ('from pathlib import Path\nHERE = Path(__file__).resolve().parent\n'
                    'BIN = HERE.parent / "private_dot_local" / "bin"\n'),
     "planted.sh": ('here=$(cd "$(dirname "$0")" && pwd)\nlint="$here/../private_dot_local/bin/executable_x"\n'),
+    "planted-tuple.py": 'folder, root = "~/x", os.path.join(HERE, "..")\nHERE = Path(__file__).parent\n'
+                        'open(os.path.join(root, "dot_claude", "x"))\n',
+    **{"planted-%s.py" % name: 'tree = %s(tmp_path / "tree")\ncat(tree / "dot_config/x")\n' % name
+       for name in ("source_copy", "scratch_source", "clone_base", "fixture_repository")},
     "planted-zsh.sh": 'HERE=${0:A:h}\nsrc=$(cd "$HERE/.." && pwd)\ncat "$src/dot_x"\n',
 }
 CLEAN = {

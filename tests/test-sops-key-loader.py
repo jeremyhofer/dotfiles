@@ -308,7 +308,7 @@ def source_copy(tmp: Path) -> Path:
                             "--exclude-standard"], capture_output=True, check=True).stdout
     for rel in filter(None, names.decode().split("\0")):
         s = SRC / rel
-        if not (s.exists() or s.is_symlink()) or rel.startswith(".chezmoiexternal"):
+        if not (s.exists() or s.is_symlink()) or rel.startswith(source_path(".chezmoiexternal")):
             continue
         if stat.S_ISCHR(s.lstat().st_mode):  # a sandbox placeholder, never source: unreadable
             continue
@@ -327,7 +327,7 @@ def test_managed_targets_are_unchanged_when_mise_is_not_active(tmp_path, mise_ac
     assert with_loader.strip(), "chezmoi listed nothing, so this check would see nothing"
     for rel in LOADER_FILES:
         (src / rel).unlink()
-    without = src / "dot_config/systemd/user/default.target.wants"
+    without = src / source_path("dot_config/systemd/user/default.target.wants")
     if without.is_dir() and not any(without.iterdir()):
         without.rmdir()
     assert with_loader == chezmoi(tmp_path, src, cfg, "managed")

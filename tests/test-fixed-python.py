@@ -217,8 +217,10 @@ def test_the_first_line_is_the_fixed_python_and_no_script_block_remains(tool):
 
 
 def test_no_file_under_private_dot_local_starts_through_uv():
-    through_uv = [str(p.relative_to(ROOT)) for p in (ROOT / source_path("private_dot_local")).rglob("*")
-                  if p.is_file() and re.match(rb"#!.*\buv\b", p.read_bytes()[:200].split(b"\n")[0])]
+    files = [p for p in (ROOT / source_path("private_dot_local")).rglob("*") if p.is_file()]
+    assert files, "no file was found to read"
+    through_uv = [str(p.relative_to(ROOT)) for p in files
+                  if re.match(rb"#!.*\buv\b", p.read_bytes()[:200].split(b"\n")[0])]
     assert through_uv == []
 
 
@@ -449,6 +451,7 @@ def installed_python_tools() -> dict:
             first = path.read_bytes().split(b"\n", 1)[0]
             if first.startswith(b"#!") and b"python" in first:
                 found[path.name[len("executable_"):]] = path
+    assert found, "no installed Python tool was found"
     return found
 
 

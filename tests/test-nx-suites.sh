@@ -424,6 +424,10 @@ for p in ${SOURCE_DIR}private_dot_local/bin/executable_hc-status \
          tests/test-fleet-decl.sh \
          ${SOURCE_DIR}.chezmoiignore \
          tests/nested/x.sh; do
+  # The map and Nx also agree on a path that names no file, as one below a wrong source folder does.
+  case $p in ${SOURCE_DIR}private_dot_local/*|${SOURCE_DIR}.chezmoiignore)
+    [ -e "$ws/$p" ] || bad "$p: below the source folder" "no such file" ;;
+  esac
   expect=$(node -e '
     const pl = require(process.argv[1]); const p = process.argv[3];
     const { suites, entries } = pl.readMap(process.argv[2]);
