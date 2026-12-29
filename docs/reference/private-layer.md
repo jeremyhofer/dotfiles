@@ -1121,7 +1121,7 @@ declares. It runs on every re-run, so it must be idempotent. **Not advisory:** a
 
 ## Secret-scan allowances: `~/.dotlocal/git-secret-scan/<project>/`
 
-`git-secret-scan`, the pre-commit hook in every repository, allows a finding that is not a secret
+`git-secret-scan`, the pre-commit and commit-msg hook in every repository, allows a finding that is not a secret
 in two places the repository holds: a `gitleaks:allow` comment on the line, or the finding's
 fingerprint in the repository's `.gitleaksignore`. A project that cannot carry that file (an
 upstream clone, a client's repository, many worktrees of one) gets its allowances from the private

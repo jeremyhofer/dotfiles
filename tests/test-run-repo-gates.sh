@@ -360,8 +360,10 @@ for e in pre-commit commit-msg pre-push; do
   want="\"\$HOME/.local/bin/hook-launcher\" \"\$HOME/.local/bin/leak-guard\" $e"
   got=$(git config --file "$shipped" --get "hook.publish-guard-$e.command")
   [ "$got" = "$want" ] && ok "publish-guard-$e reads back intact" || bad "publish-guard-$e command" "got: $got"
-  [ "$(git config --file "$shipped" --get-all "hook.publish-guard-$e.event")" = "$e" ] \
-    && ok "publish-guard-$e fires on $e" || bad "publish-guard-$e event" "$(git config --file "$shipped" --get-all "hook.publish-guard-$e.event")"
+  events=$e
+  [ "$e" = pre-commit ] && events=$(printf 'pre-commit\ncommit-msg')   # what is staged is read at both
+  [ "$(git config --file "$shipped" --get-all "hook.publish-guard-$e.event")" = "$events" ] \
+    && ok "publish-guard-$e fires on $(echo $events)" || bad "publish-guard-$e event" "$(git config --file "$shipped" --get-all "hook.publish-guard-$e.event")"
   want="sh \"\$HOME/.local/bin/run-repo-gates\" $e"
   got=$(git config --file "$shipped" --get "hook.repo-gates-$e.command")
   [ "$got" = "$want" ] && ok "repo-gates-$e reads back intact" || bad "repo-gates-$e command" "got: $got"

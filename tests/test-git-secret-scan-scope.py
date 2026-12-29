@@ -83,11 +83,12 @@ def env(tmp_path):
     cfg.write_text("[user]\n\tname = T\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"
                    "[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n")
     for key in ("command", "event"):
-        val = subprocess.run(["git", "config", "--file", str(GITCONFIG), "--get",
+        val = subprocess.run(["git", "config", "--file", str(GITCONFIG), "--get-all",
                               f"hook.secret-scan.{key}"], capture_output=True, text=True)
         assert val.returncode == 0, f"dot_gitconfig declares no hook.secret-scan.{key}"
-        subprocess.run(["git", "config", "--file", str(cfg), f"hook.secret-scan.{key}",
-                        val.stdout.strip()], check=True)
+        for one in val.stdout.splitlines():
+            subprocess.run(["git", "config", "--file", str(cfg), "--add", f"hook.secret-scan.{key}",
+                            one], check=True)
     e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     e.pop("DOTFILES_MISE_SHIMS", None)
     e.update(HOME=str(home), GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_NOSYSTEM="1",
@@ -525,7 +526,7 @@ def test_an_allowed_rule_in_a_listed_path_commits_and_is_printed(env):
     p = commit(env, repo, "-m", "allowed")
     committed(env, repo, before, p)
     line = [ln for ln in p.stderr.splitlines() if "allowing rule" in ln]
-    assert len(line) == 1, p.stderr
+    assert len(line) == 2, f"one line for each run, at pre-commit and at commit-msg:\n{p.stderr}"
     for part in ("age-secret-key", "tests/fixtures/**", "docs/*.md", "src/proj", FIXTURES["reason"]):
         assert part in line[0], (part, line[0])
 

@@ -138,9 +138,10 @@ HELD = {
         "? ? config config merge merge merge-base merge-base rev-parse rev-parse rev-parse "
         "status symbolic-ref update-ref",
     "leak-guard":
-        # "?" is read_diff's `diff --cached` or `diff-tree`, with no external diff and no textconv
+        # "?" is read_diff's `diff --cached` or `diff-tree`, with no external diff and no textconv. One
+        # rev-parse asks where MERGE_HEAD is, and runs nothing
         "? cat-file cat-file cat-file cat-file cat-file config config diff git git git log ls-files "
-        "ls-remote ls-remote ls-tree rev-list rev-parse rev-parse",
+        "ls-remote ls-remote ls-tree rev-list rev-parse rev-parse rev-parse",
     "lint-tasknames": "? diff rev-parse rev-parse rev-parse",
     "loop-time": "? archive rev-parse rev-parse rev-parse status status",
     "portability-lint": "ls-files",

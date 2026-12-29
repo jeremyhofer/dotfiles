@@ -80,7 +80,10 @@ class Env:
         d = self.tmp / name
         d.mkdir(exist_ok=True)
         (d / "f").write_text("one\n")
-        for cmd in (["init", "-q"], ["add", "-A"],
+        # No automatic maintenance or gc in it: a commit starts that in the background, and its lock file
+        # can vanish while a case copies the repository.
+        for cmd in (["init", "-q"], ["config", "maintenance.auto", "false"], ["config", "gc.auto", "0"],
+                    ["add", "-A"],
                     ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
                      "commit", "-q", "-m", "one"]):
             subprocess.run(["git", "-C", str(d), *cmd], env=self.env(), check=True,

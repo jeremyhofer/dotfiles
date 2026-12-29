@@ -30,6 +30,41 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-29 (both commit guards read what is staged a second time, at `commit-msg`; nothing to do)
+
+- Git runs `git-secret-scan` and `leak-guard` before a repository's own commit gate. What was staged while
+  that gate ran got into the commit, and neither guard had read it. Now both also read what is staged at
+  `commit-msg`. Their run at `pre-commit` is unchanged.
+- The entries `hook.secret-scan` and `hook.publish-guard-pre-commit` each name both events. One
+  `enabled = false` switches that entry off at both. The commit message keeps its own entry,
+  `hook.publish-guard-commit-msg`.
+- A refusal at `commit-msg` comes after you wrote the message. It says where Git keeps the message, until
+  the next commit.
+- **A new refusal:** what another session stages while your editor is open is refused at `commit-msg`,
+  though your commit would not hold it. Take each such file out of the index with
+  `git restore --staged <file>`, then commit with the kept message:
+  `git commit -e -F <the file that the refusal names>`. That is a new commit: after `--amend`, `-v` or
+  `--author`, give those options again, and look at the message in the editor.
+- **A second new refusal:** a merge with no conflict that is refused at `commit-msg` stays open. `git commit`
+  there runs `pre-commit`, where `leak-guard` reads all that the merge brings in. It can refuse it again
+  for a line that a parent holds. Run `git merge --abort`, and merge again. Before the abort, look at
+  `git status` for every file that another session staged. Unstage each one, not only those that the
+  refusal names: the abort deletes a staged new file and reverts a staged edit.
+- Before `git restore --staged`, compare with `git diff <file>`: where the staged version differs from the
+  disk, the command can drop its only copy.
+- One renamed file makes `leak-guard` refuse a clean merge each time. One side renamed it, and only the
+  other side holds an old finding in it. Merging again does not help. First take the line out on a
+  branch.
+- `git-secret-scan` names a project's allowances on every run, so a commit there now shows those lines twice.
+- `git merge` with no conflict runs `commit-msg` and no `pre-commit`, so both guards now read such a merge.
+  At `commit-msg` they judge only the lines that are new against every parent.
+- **Still missed:** `git commit --no-verify`, `git merge --no-verify`, a plain `git rebase`, a fixup
+  or squash in one, `git rebase --continue`, `git am`, and a cherry-pick or revert with no conflict.
+  Git runs neither event there. A line that is staged during the gate and unstaged again before
+  `commit-msg` is missed too. `commit-msg` runs after the editor closes, so that gap lasts as long as
+  the editor is open.
+- `hook-doctor` probes both events. It names the leak guard's second read `commit-msg/staged`.
+
 ## 2026-12-28 (`git-lockfile-lint` refuses unread configurations; ACTION for an untracked, unreadable or rule-less one, or a committed link lockfile)
 
 lockfile-lint swallows an error in its own configuration. It then checks nothing and reports success,
