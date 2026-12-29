@@ -1441,7 +1441,7 @@ def test_a_skipped_pre_has_no_budget(e):
 
 # --- the checks' end: `checked`, and the time after it ----------------------------------------------
 
-def checked_apply(e, checks_s, after_s=None, checked=True, counts="pre: 5 ran, 0 replayed"):
+def checked_apply(e, checks_s, after_s=None, checked=True, counts="pre: 5 ran, 0 replayed", **extra):
     """A base apply whose checks end checks_s seconds after `start` (a `checked` line, unless not
     `checked`) and whose `deployed` comes after_s seconds after that."""
     src = e.tmp / "src" if (e.tmp / "src" / ".git").exists() else e.repo()
@@ -1454,7 +1454,7 @@ def checked_apply(e, checks_s, after_s=None, checked=True, counts="pre: 5 ran, 0
     if e.ledger.exists():
         e.ledger.unlink()
     e.plant(*rows)
-    return status(e)["instances"]["base"]
+    return status(e, **extra)["instances"]["base"]
 
 
 def test_append_takes_the_checked_event(e):
@@ -1496,9 +1496,10 @@ def test_an_apply_waiting_after_its_checks_is_incomplete_with_no_budget(e):
 @pytest.mark.parametrize("after_s", [5, None])
 def test_the_checked_line_leaves_the_rest_of_the_view_alone(e, after_s):
     """What every reader of `--json` takes (fleet-readout reads deployed_head, deployed_at and
-    source) is the same with the line as without it."""
-    with_line = checked_apply(e, 100, after_s)
-    without = checked_apply(e, 100, after_s, checked=False)
+    source) is the same with the line as without it. The clock is fixed, so that an apply with no
+    `deployed` line has one age in both reads."""
+    with_line = checked_apply(e, 100, after_s, APPLY_STATUS_NOW=str(T0 + 600))
+    without = checked_apply(e, 100, after_s, checked=False, APPLY_STATUS_NOW=str(T0 + 600))
     for view in (with_line, without):
         del view["events"], view["budgets"]
     assert with_line == without
