@@ -1100,7 +1100,7 @@ def test_a_record_nested_too_deep_to_parse_is_unreadable_and_ends_no_snapshot(fl
 
 
 def test_the_runner_reads_a_record_nested_too_deep_as_before(fleet):
-    """A stop's own reading is not changed: the record ends the pass, so nothing is stopped on it."""
+    """A stop's own reading is not changed: it raises, which refuses the request, so nothing is stopped on it."""
     (fleet.pids / "7.json").write_text("[" * 200000)
     with pytest.raises(RecursionError):
         fleet.q.read_pid_records_checked()
@@ -1208,11 +1208,13 @@ def other_seat(fleet, line):
     add_line(fleet, (line if isinstance(line, str) else json.dumps(line)) + "\n", "s-b")
 
 
-def served_nothing(fleet, rid):
-    """The pass fails on a line that may be a prompt, and leaves the request as it was."""
-    with pytest.raises((AttributeError, RecursionError)):
-        fleet.serve()
-    assert fleet.result_doc(rid) == {}, fleet.result_doc(rid)
+def refused_a_stop(fleet, rid, session):
+    """A line that may be a prompt refuses the stop, and the result names the transcript it is in."""
+    fleet.serve()
+    fleet.expect(rid, "refused", "presence", "no stop goes past a line that may be a prompt")
+    detail = fleet.result(rid, "detail")
+    assert session + ".jsonl" in detail and "terminal" in detail, detail
+    assert "rm " not in fleet.claude_calls(), fleet.claude_calls()
 
 
 @pytest.mark.parametrize("line", ODD_LINES.values(), ids=ODD_LINES)
@@ -1220,7 +1222,7 @@ def test_an_odd_line_in_another_seats_transcript_stops_nothing(fleet, too_deep, 
     stoppable(fleet)
     other_seat(fleet, line)
     fleet.plant("r-b1", "down", SEAT, HUB)
-    served_nothing(fleet, "r-b1")
+    refused_a_stop(fleet, "r-b1", "s-b")
 
 
 @pytest.mark.parametrize("message", ["text", ["x"], 7], ids=["a-string", "a-list", "a-number"])
@@ -1230,6 +1232,8 @@ def test_an_odd_reply_in_the_seats_transcript_refuses_its_stop_and_ends_no_pass(
     fleet.plant("r-b3", "down", SEAT, HUB)
     fleet.serve()
     fleet.expect("r-b3", "refused", "working", "a reply that cannot be read lets no stop through")
+    # Refused as a turn that is not known to have ended, and not because the check itself failed.
+    assert "the check failed" not in fleet.result("r-b3", "detail"), fleet.result_doc("r-b3")
 
 
 def test_a_reply_too_deep_to_parse_refuses_the_stop(fleet, too_deep):
@@ -1238,6 +1242,8 @@ def test_a_reply_too_deep_to_parse_refuses_the_stop(fleet, too_deep):
     fleet.plant("r-b6", "down", SEAT, HUB)
     fleet.serve()
     fleet.expect("r-b6", "refused", "working", "a turn that cannot be read lets no stop through")
+    # Refused as a turn that is not known to have ended, and not because the check itself failed.
+    assert "the check failed" not in fleet.result("r-b6", "detail"), fleet.result_doc("r-b6")
 
 
 def breaks_on_read(fleet, session):
@@ -1373,10 +1379,10 @@ SHAPES = ["a-string", "too-deep"]
 @pytest.mark.parametrize("requester, more", [(HUB, {}), (HUB, {"human_ok": True}), (SEAT, {})],
                          ids=["by-the-hub", "with-human-ok", "by-itself"])
 @pytest.mark.parametrize("shape", SHAPES)
-def test_a_line_that_may_be_a_prompt_ends_the_pass_and_stops_nothing(fleet, too_deep, shape, requester, more):
+def test_a_line_that_may_be_a_prompt_refuses_the_stop(fleet, too_deep, shape, requester, more):
     held_seat(fleet, reply_at(70), odd(shape), reply_at(50))
     ask(fleet, "r-s1", requester, **more)
-    served_nothing(fleet, "r-s1")
+    refused_a_stop(fleet, "r-s1", "s-a")
 
 
 @pytest.mark.parametrize("verb", ["down", "refresh"])
@@ -1386,7 +1392,7 @@ def test_a_late_line_with_an_old_time_frees_no_stop(fleet, too_deep, shape, verb
     late = {"type": "attachment", "timestamp": stamp(int(time.time()) - 4266)}
     held_seat(fleet, odd(shape), late, reply_at(50))
     ask(fleet, "r-s2", verb=verb)
-    served_nothing(fleet, "r-s2")
+    refused_a_stop(fleet, "r-s2", "s-a")
 
 
 @pytest.mark.parametrize("line", [

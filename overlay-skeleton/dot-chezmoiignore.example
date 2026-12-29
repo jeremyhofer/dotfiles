@@ -1,5 +1,8 @@
 # The new overlay's own .chezmoiignore — things present in the overlay repo but NOT deployed to $HOME.
 README.md
+PRIVATE-REASONS
+LEAK-EXAMPLES
+CHECKS-LEFT-OUT
 CLAUDE.md
 CLAUDE.local.md
 tests/

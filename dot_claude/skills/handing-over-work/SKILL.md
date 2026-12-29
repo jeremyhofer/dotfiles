@@ -34,13 +34,13 @@ A part means the same in every form.
 - **Decisions made**: each choice that the order didn't settle, and why.
 - **Put off**: each thing left for later, why, and when it will be done.
 - **Verdict**: "done", "not done" or "can't tell" for each "done when", and what you saw.
-- **Faults**: the worst first, each with its place, what goes wrong, and how sure you are. A report that names a mutant gives its file:line and the change it makes.
+- **Faults**: the worst first, each with its place, what goes wrong, and how sure you are.
 - **What follows**: open it with `**What follows this park: (N)` and then say which, as in `(N) refresh now.**`. N is 1 (refresh now), 2 (stop until a named time or event) or 3 (stop). A seat the human is working with writes `held: the human is working live with this seat` on that line. Skill `parking-and-handoff` has the rest.
 - **Read first**: the register entries to open, by id. With no register, the one committed file that holds the state.
 - **Next step**: the next thing to do in each of those entries.
 - **Not written elsewhere**: what no entry holds, such as a step the human is in the middle of.
 
-If a part has nothing in it, write "none", so that the reader knows it wasn't forgotten. In an order to a subagent, plain text that
+If a part has nothing in it, write "none". In an order to a subagent, plain text that
 starts each part with its name is enough.
 
 A handoff is one page, 40 lines at most. Small work needs no plan. The plan of a big piece of work points to the goals in the
@@ -70,6 +70,8 @@ Rules:
 - A "yes to all" may stand at the end of a message with two or three choices. It never replaces a part.
 - For one decision that is cheap to undo, a sentence for each part is enough. "Choices" still has its four things.
 - Leave out how the thing was made, reviewed or numbered, unless a choice turns on it.
+- In steps for the human, leave out what is always so on their machines, such as a key that is always plugged in. `~/.dotlocal/skills/handing-over-work.md` names those, where it exists. Check what you can, such as the power, and speak only when something is off.
+- Keep every PIN, touch, password and unlock that a step asks for, and what to do when a login fails.
 
 In a register review, put one entry at a time. "What it is" says what the entry is for and where it stands. "What changes" says what its work would change. "Choices" are its goals, its open questions, or dropping it. Agreeing to the goals, each open question, and dropping the entry each count as one decision. Leave out each one that isn't open. If the human decides which entry goes first too, say what the entry would go ahead of, and what then waits.
 
@@ -94,7 +96,7 @@ A message between sessions never holds the only copy of anything that is needed 
 
 ## One check for each thing
 
-Each thing is checked once, by one named session, which writes down the proof. Then nobody has to check it again.
+Each thing is checked once, by one named session, which writes down the proof.
 
 - Whoever builds it tests it, sees it working, and writes the proof.
 - Whoever ordered it reads the proof, and confirms that the result is what was asked for. They don't run the tests again.
@@ -122,8 +124,6 @@ If a fix changed what was decided or how the thing works, it reads that
 part once more. Then stop. If that read finds another such fault, the work isn't ready. Your report says so,
 names the fault, and goes to whoever ordered the work.
 
-The cost is known and accepted: a small mistake will sometimes get through.
-
 ## Giving work to a subagent
 
 - Use the agent made for the job: `finder`, `researcher`, `builder`, `checker`, `critic` or `cold-reader`. It already has its
@@ -149,7 +149,7 @@ The cost is known and accepted: a small mistake will sometimes get through.
 - A check that takes under 60 seconds runs at every commit. One that takes longer runs before the change lands. A check too
   slow for that waits for the nightly run. In the dotfiles base, those are the mutant tests and the input audit. Where there
   is no nightly run, the slow check runs before the change lands, with the others.
-  The 60 seconds is the line the dotfiles base's `tests/coverage.map` and `tests/apply-suites.py` use for the fast and the slow tier. Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
+  Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
   is told.
 
 ## What the tools check

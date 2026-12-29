@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 r"""doc-lint — block references a cold reader cannot resolve from committed markdown.
 
 WHY THIS EXISTS
@@ -172,7 +172,7 @@ SPECS
 
 LINE REFERENCES
     A line number moves with the next edit, so `x.py:12` alone stops pointing at what it cited.
-    Cite it with the commit it was read at (`x.py:12` at `c599d63`, or `c599d63:x.py:12`).
+    Cite it with the commit it was read at (`x.py:12` at `abc1234`, or `abc1234:x.py:12`).
     Read as a file and line: a name with a source or text extension, a build file such as
     `Makefile`, or a tracked path, then `:` and a line, a range or a comma list. Prose and code
     spans are both read; fenced blocks and URLs are not. So a time (`14:57`) is no finding.

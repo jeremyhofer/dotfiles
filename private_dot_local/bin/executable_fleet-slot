@@ -1,8 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.15"
-# dependencies = []
-# ///
+#!/usr/bin/python3 -I
 """fleet-slot -- the timing slot: who may run work that must not overlap on this machine now, and who is waiting.
 
 WHY. Several long-running sessions share one machine. A timed measurement, or a suite heavy enough
@@ -192,8 +188,8 @@ fails one or changes its exit.
   mean_cores      (share-end) processor time over wall time. share: its command's. --hold: the own
                   and reaped time of the program that holds the claim (Nx's process, for the
                   plugin), from the admission to the end of input. That program is the nearest
-                  process above the holder that is not a launcher of this script (`uv`, which the
-                  first line runs it through), or under plugin isolation the one above the plugin
+                  process above the holder that is not a launcher of this script (`uv run`, where
+                  a caller starts it so), or under plugin isolation the one above the plugin
                   worker. A process not reaped by the end of input is not in the figure. A
                   measured 0.0 is recorded as 0.0: a run that did next to nothing
   cpu_seconds     (tasks.jsonl) a task's processor time, sampled twice a second from the
@@ -992,18 +988,10 @@ def cmd_wait(argv: list[str]) -> int:
 
 
 def command_env() -> dict[str, str]:
-    """This environment without what `uv run --script` added for this file: uv puts the script's
-    own environment's bin first on PATH, and the command `wait` runs would inherit it. Measured
-    2026-11-10: a publish run under `fleet-slot wait` resolved python3 to fleet-slot's uv
-    environment, overlay-doctor's report named that path in the home directory, and publish-check
-    failed. The same leak, and the same fix, as fleet-canonicals-queue's child_env (2026-11-08)."""
-    env = dict(os.environ)
-    own_bin = os.path.realpath(os.path.dirname(sys.executable))
-    env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep)
-                                  if d and os.path.realpath(d) != own_bin)
-    if env.get("VIRTUAL_ENV") and os.path.realpath(env["VIRTUAL_ENV"]) == os.path.realpath(sys.prefix):
-        del env["VIRTUAL_ENV"]
-    return env
+    """This environment, unchanged: the command `wait` runs gets the caller's own PATH. The tool's
+    Python is the system's, started by path, so it adds nothing to take out again, and dropping that
+    Python's folder would drop /usr/bin."""
+    return dict(os.environ)
 
 
 # ---- share: the shared side -----------------------------------------------------
@@ -1353,7 +1341,7 @@ def start_measuring() -> None:
     env.pop("FLEET_SLOT_SHARE", None)
     try:
         MEASURERS.append(subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), "measure-peaks"], stdin=subprocess.DEVNULL,
+            [sys.executable, "-I", os.path.abspath(__file__), "measure-peaks"], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env))
     except (OSError, subprocess.SubprocessError):
         pass   # a later claim reads them
@@ -1424,8 +1412,8 @@ class NotShown(Exception):
 def holding_process() -> int:
     """The pid of the process whose time a hold records: the program that holds the claim, or Nx.
 
-    It is not always this process's parent. A start by the first line of this file leaves `uv` as the
-    parent, waiting and using no processor time. Such a launcher is known by its command line, which
+    It is not always this process's parent. A caller that starts this file through a launcher, such as
+    `uv run --script`, leaves the launcher as the parent, waiting and using no processor time. Such a launcher is known by its command line, which
     ends in this very file and this run's arguments; each one is passed over. A process that hands on
     the same arguments to another file cannot be shown to be a launcher, so no figure is taken. Under
     Nx's plugin isolation the next process up is the plugin worker, and Nx is the worker's parent."""

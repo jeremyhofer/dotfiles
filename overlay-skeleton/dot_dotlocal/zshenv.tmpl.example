@@ -1,4 +1,4 @@
 # vim: ft=zsh
 # FIXME(overlay-doctor): private ENV layer — exports only, fast/silent. Delete this line when filled.
-# Example — the fleet-generic signing-key preload contract (points at this domain's key loader):
+# Example: the path of this domain's key loader, for tools of your own that read it. The base does not.
 # export SSH_SIGNING_PRELOAD="$HOME/.local/bin/ensure-keys"

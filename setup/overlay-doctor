@@ -8,10 +8,10 @@
 #
 # Tiers: A generic (from the base, auto-propagated) · B private-vocab (authored per-domain from THAT
 # domain's own vault, never copied from another domain) · C domain-specific · H leak-guard
-# (OPTIONAL: on when the domain supplies pattern files) · V signing-verification material (ADVISORY)
-# · W workspace trust of the manifest's directories (ADVISORY). Only required A/B/C pieces gate the
-# exit; Tiers H, V and W are reported, never enforced -- signing is legitimately disabled where an
-# agent sandbox cannot reach ~/.ssh.
+# (how it is configured, ADVISORY) · V signing-verification material (ADVISORY)
+# · W workspace trust of the manifest's directories (ADVISORY). Only required A/B/C pieces and
+# the checks every layer gets (below, under that name) gate the exit; Tiers H, V and W are reported,
+# never enforced -- signing is legitimately disabled where an agent sandbox cannot reach ~/.ssh.
 #
 # WHY LINE 2 LOOKS LIKE THAT. This file is Python (standard library only, loads on 3.9) that a
 # POSIX shell can also run: `sh setup/overlay-doctor` is what the docs, the changelog and the private
@@ -42,6 +42,7 @@ SPACE = " \t\n\v\f\r"               # [[:space:]]
 SP = r"[ \t\v\f\r]"                 # [[:space:]] within one line
 HOME = os.environ.get("HOME", "")
 STUB_MARK = "FIXME(overlay-doctor)"  # scaffold stubs carry this until filled in
+DUTIES_MARK = "FIXME(seat-duties)"    # the skeleton's duties stubs carry this one
 EXTERNAL_PREFIXES = ("encrypted_", "private_", "readonly_", "exact_", "executable_", "symlink_",
                      "create_", "modify_", "remove_")
 # Entries of a source tree's top level that a source tree holds but never deploys (the repository's
@@ -98,6 +99,9 @@ def err(s):
 
 def note(s):
     out("  %s\n" % s)
+
+
+UNCHECKED = []     # what a check could not look at, named beside "compliant"
 
 
 def miss(s):
@@ -185,17 +189,23 @@ def which(name):
     return found
 
 
-def spawn(argv, env=None, capture=True, merge_err=False):
+def spawn(argv, env=None, capture=True, merge_err=False, stdin=None, cwd=None):
     """Start argv (a bare program name is looked up on PATH). Return (exit status, stdout text).
 
     posix_spawn rather than the subprocess module: importing subprocess costs more than the launch
-    it wraps. Standard input is inherited. A signal's status is 128 + n, as a shell reports it."""
+    it wraps. Standard input is inherited, or read from the file STDIN. CWD is the folder to start in,
+    through a shell, since posix_spawn has no such option. A signal's status is 128 + n, as a shell
+    reports it."""
     prog = which(argv[0])
     if prog is None:
         return 127, ""
     argv = [prog] + list(argv[1:])
+    if cwd is not None:
+        argv = ["/bin/sh", "-c", 'cd "$0" && exec "$@"', cwd] + argv
     actions = []
     r = w = -1
+    if stdin is not None:
+        actions.append((os.POSIX_SPAWN_OPEN, 0, stdin, os.O_RDONLY, 0))
     if capture:
         r, w = os.pipe()
         actions += [(os.POSIX_SPAWN_CLOSE, r), (os.POSIX_SPAWN_DUP2, w, 1)]
@@ -429,6 +439,147 @@ def shims_over_system():
     return sorted(over)
 
 
+# --- the switch claudeHooks ------------------------------------------------------------------------
+# chezmoi data, true unless a machine sets it false: the base then wires no Claude Code hook. What
+# stands in for each hook is written once, in the section of dot_claude/tooling-reference.md named
+# below, and printed from there.
+
+ROUTES_HEADING = "## Without Claude Code hooks"
+# A hook's program is not named after these: the file it is given says what runs.
+INTERPRETERS = r"(ba|da|fi|k|tc|z)?sh|env|node|(python|perl|ruby)[0-9.]*"
+_DATA = []
+
+
+def chezmoi_data():
+    """`chezmoi data` as a dict, asked once; empty where there is no chezmoi or no readable answer."""
+    if not _DATA:
+        import json
+        rc, text = spawn(["chezmoi", "data", "--format", "json"])
+        try:
+            doc = json.loads(text) if rc == 0 else {}
+        except ValueError:
+            doc = {}
+        _DATA.append(doc if isinstance(doc, dict) else {})
+    return _DATA[0]
+
+
+def read_json_object(path):
+    """The JSON object in `path`; None where it cannot be read as one."""
+    import json
+    try:
+        doc = json.loads(read_text(path) or "")
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def hook_name(hook):
+    """What a settings hook runs, by file name only; None where the command does not show it.
+
+    One rule: a word of the command is named only where the word, with `~`, $HOME or ${HOME} expanded,
+    is the absolute path of a regular file that is there and is not an interpreter or a shell. The first
+    such word counts. So a value is printed only where it is itself the path of a real file."""
+    command = hook.get("command") if isinstance(hook, dict) else None
+    if not isinstance(command, str):
+        return "a hook with no command"
+    import shlex
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        words = list(lexer)
+    except ValueError:
+        return None
+    for word in words:
+        path = re.sub(r"^~(?=/)|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])", lambda _: HOME, word)
+        if os.path.isabs(path) and os.path.isfile(path):
+            if not any(re.fullmatch(INTERPRETERS, basename(p)) for p in (path, os.path.realpath(path))):
+                return basename(path)
+    return None
+
+
+def wired_hooks(settings):
+    """(event, what it runs) for the hooks a settings object holds: each named program once, and the
+    hooks whose command does not show one counted."""
+    found = []
+    events = settings.get("hooks")
+    for event, entries in sorted(events.items()) if isinstance(events, dict) else []:
+        hidden = 0
+        for entry in entries if isinstance(entries, list) else []:
+            hooks = entry.get("hooks") if isinstance(entry, dict) else None
+            for hook in hooks if isinstance(hooks, list) else []:
+                name = hook_name(hook)
+                if name is None:
+                    hidden += 1
+                elif (event, name) not in found:
+                    found.append((event, name))
+        if hidden:
+            found.append((event, "a hook whose command isn't shown" if hidden == 1
+                          else "%d hooks whose command isn't shown" % hidden))
+    return found
+
+
+def hook_routes():
+    routes = []
+    inside = False
+    for line in lines_of(read_text(BSRC + "/dot_claude/tooling-reference.md") or ""):
+        if line.startswith("## "):
+            inside = line == ROUTES_HEADING
+        elif inside and line.startswith("- "):
+            routes.append(line[2:])
+    return routes
+
+
+def only_managed_hooks(managed_dir):
+    """Whether the managed settings allow only managed hooks, read as sandbox-grants reads a managed
+    boolean: managed-settings.json, then each managed-settings.d/*.json by name, the last that sets true
+    or false counting, quoted or not."""
+    import glob
+    only = False
+    for src in [managed_dir + "/managed-settings.json"] + sorted(
+            glob.glob(glob.escape(managed_dir) + "/managed-settings.d/*.json")):
+        value = (read_json_object(src) or {}).get("allowManagedHooksOnly")
+        if value in (True, "true"):
+            only = True
+        elif value in (False, "false"):
+            only = False
+    return only
+
+
+def claude_hooks_report(managed_dir):
+    data = chezmoi_data()
+    value = data.get("claudeHooks", True)
+    # The settings merge tests the value as a template does: false, "", 0 and an empty list are off.
+    on = bool(value)
+    if not isinstance(value, bool):
+        note("advisory              claudeHooks is neither true nor false, so the apply reads it as %s; write "
+             "claudeHooks = true or claudeHooks = false, unquoted, in this machine's chezmoi config, then apply"
+             % ("true" if on else "false"))
+    if on:
+        if only_managed_hooks(managed_dir):
+            note("advisory              managed settings allow only managed hooks, so Claude Code ignores "
+                 "every personal one; set claudeHooks = false in this machine's chezmoi config, then apply")
+        return
+    note("claudeHooks = false   the base wires no Claude Code hook; what stands in for each:")
+    routes = hook_routes()
+    for r in routes:
+        note("route       %s" % r)
+    if not routes:
+        note("route       not readable here; see dot_claude/tooling-reference.md")
+    path = HOME + "/.claude/settings.json"
+    if not os.path.exists(path):
+        return
+    settings = read_json_object(path)
+    if settings is None:
+        note("advisory    ~/.claude/settings.json is not a JSON object, so its hooks were not checked")
+        return
+    wired = wired_hooks(settings)
+    for event, name in wired:
+        note("advisory    claudeHooks = false, but still wired: %s runs %s" % (event, name))
+    if wired:
+        note("            fix: apply the base, which takes out its own; a private layer's hook leaves when "
+             "its settings fragment stops declaring it and lists it in retiredHooks")
+
+
 def assess():
     out("\n")
     out("machine assessment (advisory):\n")
@@ -484,17 +635,19 @@ def assess():
         note("login shell           zsh %s" % awk_field(spawn(["zsh", "--version"])[1], 2))
     else:
         note("login shell           %s" % (shell or "unknown"))
-    # The base's Python tools, two of them on every commit's hook path, run on whichever python3 is
-    # first on PATH; they are written for 3.9, the version macOS's command-line tools ship.
-    py = which("python3")
-    if py:
+    # The base's Python tools name the system's Python (`/usr/bin/python3 -I`) and are written for
+    # 3.9, the version macOS's command-line tools ship. A script that names a bare `python3`, a
+    # private layer's say, takes the first on PATH.
+    for label, py in (("python3 for the tools ", which("/usr/bin/python3")),
+                      ("python3 on PATH       ", which("python3"))):
+        if not py:
+            note(label + "missing")
+            continue
         if sys.executable and os.path.realpath(py) == os.path.realpath(sys.executable):
             pyver = sys.version.split()[0]     # this very interpreter: no second launch to ask it
         else:
-            pyver = cmd_out(spawn(["python3", "-c", "import platform; print(platform.python_version())"])[1])
-        note("python3               %s (%s)" % (pyver, home_safe(py)))
-    else:
-        note("python3               missing")
+            pyver = cmd_out(spawn([py, "-c", "import platform; print(platform.python_version())"])[1])
+        note("%s%s (%s)" % (label, pyver, home_safe(py)))
     over = shims_over_system()
     if over is not None:
         if over:
@@ -521,13 +674,27 @@ def assess():
             if isf(c2):
                 ms = c2
                 break
+    override = os.environ.get("ASSESS_MANAGED_SETTINGS", "")
+    for folder in ([os.path.dirname(override)] if override else
+                   ["/Library/Application Support/ClaudeCode", "/etc/claude-code"]):
+        if os.path.exists(folder + "/managed-settings.json") or os.path.isdir(folder + "/managed-settings.d"):
+            break
+    import glob
+    dropins = sorted(glob.glob(glob.escape(folder) + "/managed-settings.d/*.json"))
     if ms and isf(ms):
         if which("jq"):
             note("managed settings keys %s" % managed_keys(ms))
         else:
             note("managed settings      present (install jq to list its key names)")
+    elif dropins:
+        note("managed settings      in managed-settings.d only")
     else:
         note("managed settings      none")
+    for dropin in dropins:
+        if read_json_object(dropin) is None:
+            note("advisory              managed-settings.d/%s is not a JSON object, so it was not read"
+                 % basename(dropin))
+    claude_hooks_report(folder)
     note("next: claude-context-probe (what Claude Code loads here); "
          "claude-context-probe --fleet (background-session features)")
 
@@ -842,6 +1009,151 @@ def trigger(trig, why, *inputs):
         note("OK          Tier T: %s" % trig)
 
 
+# One template action, with the strings and comments in it whole, so that a `}}` inside one does not end it.
+ACTION = re.compile(r'\{\{((?:/\*.*?\*/|"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])*\'|\}(?!\})|/(?!\*)'
+                    r'|[^"\'`}/])*)\}\}', re.S)
+TOKEN = re.compile(r'"((?:\\.|[^"\\\n])*)"|`([^`]*)`|([()|])|([^\s"`()|]+)')
+
+
+def template_actions(text):
+    """(action, inside) for each action of a template: `inside` is true for the line that opens an `if`,
+    `with`, `range` or `define` block and for everything up to its `end`."""
+    stack = []
+    for m in ACTION.finditer(text):
+        action = m.group(1).strip().strip("-").strip()
+        words = action.split(None, 1)
+        word = words[0] if words and not action.startswith("/*") else ""
+        opens = word in ("if", "with", "range", "define")
+        yield ("" if action.startswith("/*") else action), opens or any(stack)
+        if opens or word == "block":
+            stack.append(opens)
+        elif word == "end" and stack:
+            stack.pop()
+
+
+def included(action):
+    """(function, path) for each `include` and `includeTemplate` of an action whose path is written out: a
+    literal, or `joinPath .chezmoi.sourceDir` of literals. A path built from anything else is left alone."""
+    # (kind, value): a string literal is "s", everything else is a word.
+    toks = [("s", m.group(1) if m.group(1) is not None else m.group(2)) if m.group(3) is None and m.group(4) is None
+            else ("w", m.group(3) or m.group(4)) for m in TOKEN.finditer(action)]
+    for i, (kind, fn) in enumerate(toks):
+        if kind != "w" or fn not in ("include", "includeTemplate") or i + 1 >= len(toks):
+            continue
+        rest = toks[i + 1:]
+        if rest[0][0] == "s":
+            yield fn, rest[0][1]
+        elif rest[:3] == [("w", "("), ("w", "joinPath"), ("w", ".chezmoi.sourceDir")]:
+            parts = []
+            for kind, value in rest[3:]:
+                if kind != "s":
+                    break
+                parts.append(value)
+            if parts and rest[3 + len(parts):][:1] == [("w", ")")]:
+                yield fn, "/".join(parts)
+
+
+def ignore_regex(pattern):
+    """A .chezmoiignore pattern as a regular expression over a target path."""
+    out, i, braces = "", 0, 0
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+            continue
+        if pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+            continue
+        if c == "*":
+            out += "[^/]*"
+        elif c == "?":
+            out += "[^/]"
+        elif c == "{":
+            out, braces = out + "(?:", braces + 1
+        elif c == "}" and braces:
+            out, braces = out + ")", braces - 1
+        elif c == "," and braces:
+            out += "|"
+        elif c == "[" and "]" in pattern[i + 2:]:
+            j = pattern.index("]", i + 2)
+            body = pattern[i + 1:j]
+            out += "[" + ("^" + body[1:] if body[:1] in "!^" else body).replace("\\", "\\\\") + "]"
+            i = j
+        else:
+            out += re.escape(c)
+        i += 1
+    return out
+
+
+def ignore_patterns(folder):
+    """(ignored, taken back) from the .chezmoiignore of a source folder. The file is a template, which is not
+    rendered: a pattern inside a block, or holding an expression, counts only where it takes a target back."""
+    ignored_, back = [], []
+    for name in (".chezmoiignore", ".chezmoiignore.tmpl"):
+        depth = 0
+        for line in lines_of(read_text(os.path.join(folder, name)) or ""):
+            found = [m.group(1).strip().strip("-").strip().split(None, 1)[:1] for m in ACTION.finditer(line)]
+            for word in found:
+                if word and word[0] in ("if", "with", "range", "define", "block"):
+                    depth += 1
+                elif word == ["end"]:
+                    depth -= 1
+            pattern = re.sub(r"(^|\s)#.*", "", line).strip()
+            if not pattern or "{{" in pattern:
+                continue
+            if pattern.startswith("!"):
+                back.append(pattern[1:].rstrip("/"))
+            elif depth <= 0:
+                ignored_.append(pattern.rstrip("/"))
+    return ignored_, back
+
+
+def script_target(path):
+    """The target path of a script template's source path, as .chezmoiignore names it."""
+    parts = path.split("/")
+    name = re.sub(r"^run_(once_|onchange_)?(before_|after_)?", "", parts[-1])
+    return totarget("/".join(parts[:-1] + [name]))[0]
+
+
+def kept_from_deploying(rel):
+    """True where a .chezmoiignore keeps the script template at source path REL, or a folder above it."""
+    parts = rel.split("/")
+    for depth in range(len(parts)):
+        ignored_, back = ignore_patterns(os.path.join(OSRC, *parts[:depth]))
+        if not ignored_:
+            continue
+        target = script_target("/".join(parts[depth:])).split("/")
+        heads = ["/".join(target[:n]) for n in range(1, len(target) + 1)]
+        matches = lambda patterns: any(re.fullmatch(ignore_regex(p), h) for p in patterns for h in heads)
+        if matches(ignored_) and not matches(back):
+            return True
+    return False
+
+
+def missing_includes():
+    """A template script that includes a file this layer does not have does not render, and chezmoi then
+    stops the apply. Left alone: an include inside an `if`, `with` or `range` block, one with a path built
+    from data, and a template that .chezmoiignore keeps from deploying. Nothing is rendered: a layer's
+    template may ask a password manager."""
+    for top, dirs, files in os.walk(OSRC):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") or d == ".chezmoiscripts")
+        for n in sorted(files):
+            if not (n.startswith("run_") and n.endswith(".tmpl")):
+                continue
+            rel = os.path.relpath(top + "/" + n, OSRC)
+            seen = set()
+            for action, inside in template_actions(read_text(top + "/" + n) or ""):
+                for fn, path in () if inside else included(action):
+                    places = [os.path.join(OSRC, path)]
+                    if fn == "includeTemplate":
+                        places.insert(0, os.path.join(OSRC, ".chezmoitemplates", path))
+                    if path in seen or any(map(os.path.exists, places)) or kept_from_deploying(rel):
+                        continue
+                    seen.add(path)
+                    miss("%s includes %s, which this layer does not have, so chezmoi cannot render it and the "
+                         "apply stops: add the file, or delete the line that includes it" % (rel, path))
+
+
 def tier_t():
     """Tier T, a function so --triggers can run it alone: triggers. The base re-runs its generators
     only when ITS inputs change. An input this layer ships (the manifest, a settings fragment, a
@@ -884,6 +1196,7 @@ def tier_t():
     if has("dot_dotlocal/skill-externals.yaml"):
         trigger("run_onchange_after_sync-skill-externals.sh.tmpl",
                 "the skill list is installed by skill-externals-sync", "dot_dotlocal/skill-externals.yaml")
+    missing_includes()
     # Opt-in and advisory: the gate installs a .git/hooks/pre-commit in this source repo, which some
     # machines may not run custom hooks for.
     if isf(OSRC + "/tests/run-all.sh") and not any(
@@ -901,8 +1214,10 @@ def check_manifest():
     global fail
     if not isf(REC):
         note("WARN        manifest: %s is not deployed yet; apply the overlay, then re-run" % home_safe(REC))
+        UNCHECKED.append("the manifest's schema (it is not deployed yet)")
     elif not isf(FD_PATH):
         note("WARN        manifest: no fleet-decl in the base checkout, so its schema is not checked")
+        UNCHECKED.append("the manifest's schema (no fleet-decl in the base checkout)")
     else:
         rc, so, se = fleet_decl(["--check"])
         mo = cmd_out(se + so)       # fleet-decl writes a diagnostic as it happens, its answer at exit
@@ -915,6 +1230,31 @@ def check_manifest():
             fail = 1
         else:
             miss("manifest: fleet-decl --check cannot read %s: %s" % (home_safe(REC), mo.split("\n")[0]))
+
+
+def check_seat_duties():
+    """A duties file goes into its seat's prompt as it stands, and neither the launcher nor fleet-decl
+    reads what it says. So a stub left unfilled is refused here, where the record (the source, not yet
+    deployed) declares it for a seat. A stub that no seat declares is inert: a layer that wants no
+    seats passes with the skeleton's stubs in place."""
+    declared = set()
+    for rel in ("Devel/mani.yaml", "Devel/mani.yaml.tmpl"):
+        text = read_text(OSRC + "/" + rel) or ""
+        declared.update(re.findall(r"(?m)^[ \t]+canonicalDuties:[ \t]*[\"']?([^\s\"'#]+)", text))
+    marked = []
+    for parent, dirs, files in os.walk(OSRC + "/dot_dotlocal"):
+        dirs.sort()
+        for name in sorted(files):
+            if DUTIES_MARK in (read_text(parent + "/" + name) or ""):
+                marked.append(os.path.relpath(parent + "/" + name, OSRC))
+    for rel in marked:
+        target = rel[len("dot_dotlocal/"):]
+        if target.endswith(".tmpl"):
+            target = target[:-len(".tmpl")]
+        if target in declared:
+            stub(rel)
+        else:
+            note("advisory    %s still holds %s; no seat declares it" % (rel, DUTIES_MARK))
 
 
 def read_lines_dropping_last_partial(text):
@@ -1084,14 +1424,15 @@ def leak_files():
 
 
 def check_leak_guard():
-    """Tier H: leak-guard (optional, per domain). The guard and its git wiring ship in the base; a
+    """Tier H: how the leak-guard is configured (ADVISORY). That it has patterns, and that they catch
+    what they should, is the check leak-patterns below, which gates. The guard and its git wiring ship in the base; a
     domain turns it on by supplying its own pattern files (~/.dotlocal/git-leak-markers and/or
     git-leak-sensitive). Without them the guard passes every commit, which is correct for a domain
     that has nothing to keep out. hook-doctor plants a token the markers match to prove the guard
     live, and only the domain knows one: `probe-marker=` in its git-leak-policy."""
     lk = leak_files()
     if not lk:
-        note("info        Tier H: leak-guard not configured (optional; this domain supplies no pattern files)")
+        note("info        Tier H: leak-guard not configured (this domain supplies no pattern files)")
         return
     note("OK          Tier H: leak-guard configured by this domain's pattern files")
     # A pattern file that EXISTS but holds no pattern (only comments and blank lines, or zero bytes)
@@ -1122,7 +1463,7 @@ def check_leak_guard():
     # other. An overlay the record does not declare gets the strict default: program markers and
     # sensitive terms are refused in it, so legitimate internal content passes only while the patterns
     # stay narrow. Declaring it makes that a decision instead of luck. Reported when the guard is
-    # configured; never gating, since the machine chooses (`internal` or `private`, or leaving it strict).
+    # configured, and not gating here. Declared strict is a fault of the check leak-patterns, below.
     if isf(FD_PATH):
         drc, dv, _ = fleet_decl([OSRC, "leakPolicy"])
         dv = cmd_out(dv)
@@ -1131,6 +1472,8 @@ def check_leak_guard():
         if drc >= 2 or prc >= 2:
             note("WARN        Tier H: the fleet record is unreadable (fleet-decl exit 2), so whether the "
                  "overlay repository is declared in it is unknown; run: fleet-decl --check")
+        elif drc == 0 and dv == "strict":
+            note("info        Tier H: the overlay repository is declared strict in the fleet record")
         elif drc == 0 and dv:
             note("OK          Tier H: the overlay repository is declared in the fleet record (leakPolicy: %s)" % dv)
         else:
@@ -1140,9 +1483,662 @@ def check_leak_guard():
                 why = "the overlay repository is not declared in the fleet record"
             note("CONSIDER    Tier H: %s, so leak-guard treats it as strict: markers and sensitive terms "
                  "are refused in it, and internal content passes only while the patterns stay narrow" % why)
-            note("            if this repository is internal or private, add an entry whose scope covers "
-                 "it with leakPolicy: internal (or private) to the manifest; strict stays correct if "
-                 "you want it guarded (see docs/reference/fleet-manifest.md)")
+            note("            add an entry whose scope covers it with leakPolicy: internal (or private) to the "
+                 "manifest: it holds the private patterns, so strict is wrong for it (see "
+                 "docs/reference/fleet-manifest.md)")
+
+
+# ============================================================================================
+# THE CHECKS EVERY LAYER GETS. A check that any private layer needs lives here, and the skeleton brings
+# the files it reads; the layer holds only its own content (docs/reference/private-layer.md, "The checks
+# every layer gets"). Each one gates, unless the layer leaves it out in CHECKS-LEFT-OUT, with a reason. Of
+# the last two, a layer can also leave out one entry of the list.
+#   leak-patterns       the layer's leak patterns, tried by the real guard on the layer's made-up lines
+#   settings-merge      no deny of the base or of the layer's fragment is lost in the real merge
+#   login-files         no listed login place on this machine is open to a session (setup/login-places)
+#   sending-and-running the listed denies for mail, cloud tasks and remote agents (setup/outside-denies)
+# They read the two SOURCES and work in a scratch folder with a home of its own. The merge starts from an
+# empty settings file there, so its result is what the layer declares, not what this machine ends up with:
+# the live settings (an allowRead that stands there stays), the managed settings, a project's settings and a
+# seat's launch settings are not read, and a line says so. The checks write in the scratch folder only. The layer's fragment is a program, which they run.
+# What one of them can't look at is named in the last line.
+# ============================================================================================
+
+CHECKS = ("leak-patterns", "settings-merge", "login-files", "sending-and-running")
+LISTS = (("login-files", "login-places"), ("sending-and-running", "outside-denies"))
+SPLIT = "[+]"      # in LEAK-EXAMPLES: taken out before the run, so that the file itself holds no term
+HERE = os.path.dirname(os.path.abspath(__file__))
+DENY_KEYS = (("permissions", "deny"), ("sandbox", "filesystem", "denyRead"),
+             ("sandbox", "filesystem", "denyWrite"))
+
+
+def tab_rows(path):
+    """(line number, first field, the rest) of each line that is no comment and not blank."""
+    rows = []
+    for n, ln in enumerate(lines_of(read_text(path) or ""), 1):
+        if ln.strip() and not ln.lstrip().startswith("#"):
+            first, _, rest = ln.partition("\t")
+            rows.append((n, first.strip(), rest))
+    return rows
+
+
+def left_out():
+    """What this layer leaves out on purpose, each with its reason: {(check, entry of its list, or ""): reason}."""
+    listed = {name: {entry.rstrip("/") for _, entry, _ in tab_rows(HERE + "/" + file)} for name, file in LISTS}
+    out_of = {}
+    for n, first, reason in tab_rows(OSRC + "/CHECKS-LEFT-OUT"):
+        name, _, entry = first.partition(" ")
+        entry = entry.strip().rstrip("/")
+        if name not in CHECKS:
+            miss("CHECKS-LEFT-OUT line %d names no check (one of: %s; then a tab and the reason)"
+                 % (n, " ".join(CHECKS)))
+        elif not reason.strip() and entry and entry not in listed.get(name, ()):
+            miss("CHECKS-LEFT-OUT line %d has no tab with a reason after it (write: %s, a tab, the reason; for one "
+                 "entry of a list: the check, a space, the entry, a tab, the reason; a space isn't one)" % (n, name))
+        elif entry and name not in listed:
+            miss("CHECKS-LEFT-OUT line %d names one entry of %s, which has no list to leave one out of" % (n, name))
+        elif entry and entry not in listed[name]:
+            miss("CHECKS-LEFT-OUT line %d leaves out what is not in the base's setup/%s (copy the entry as it "
+                 "stands there)" % (n, dict(LISTS)[name]))
+        elif not reason.strip():
+            miss("CHECKS-LEFT-OUT line %d leaves out %s without a reason (a tab, then the reason)" % (n, first))
+        else:
+            out_of[name, entry] = reason.strip()
+    return out_of
+
+
+def unchecked(name, why):
+    UNCHECKED.append(name)
+    note("NOT CHECKED %s: %s" % (name, why))
+
+
+def quoted(word):
+    return "'" + word.replace("'", "'\\''") + "'"
+
+
+def scratch_env(scratch):
+    """The environment of a program run in the scratch home: a few of the caller's variables, and the
+    base's own fleet-decl first on PATH. A mise shim fails under another HOME, so it gets the real one, and
+    only it does: python3 behind one is started as the interpreter of this run instead, with the scratch HOME."""
+    bindir = scratch + "/bin"
+    home = scratch + "/home"
+    if not os.path.isdir(bindir):
+        os.mkdir(bindir)
+        os.mkdir(home)
+        os.symlink(FD_PATH, bindir + "/fleet-decl")
+        for tool in ("python3", "yq", "jq", "git", "bash", "grep"):
+            found = which(tool)
+            if not found or "/shims/" not in found:
+                continue
+            real = "HOME=%s " % quoted(HOME)
+            if tool == "python3" and "/shims/" not in sys.executable:
+                real, found = "", sys.executable
+            with open(bindir + "/" + tool, "w") as f:
+                f.write('#!/bin/sh\n%sexec %s "$@"\n' % (real, quoted(found)))
+            os.chmod(bindir + "/" + tool, 0o755)
+    env = {k: v for k, v in os.environ.items()
+           if k in ("TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME") or k.startswith("MISE_")}
+    env.update(HOME=home, PATH=bindir + ":" + os.environ.get("PATH", ""),
+               GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+def plain_name(name):
+    """A source name without the attributes that change only its mode, and without .tmpl."""
+    m = re.match(r"(?:(?:private|readonly|executable)_)*(.*?)(?:\.tmpl)?$", name, re.S)
+    return m.group(1)
+
+
+def layer_file(folder, name):
+    """The source path of the layer's file NAME in FOLDER, however its mode and template are spelled."""
+    try:
+        names = sorted(os.listdir(OSRC + "/" + folder))
+    except OSError:
+        return None
+    for n in names:
+        if plain_name(n) == name and isf(OSRC + "/" + folder + "/" + n):
+            return OSRC + "/" + folder + "/" + n
+    return None
+
+
+def render(source, path, scratch, config=None):
+    """(what chezmoi makes of the template PATH of the tree SOURCE, or None; chezmoi's error). It renders and
+    applies nothing. The error goes without the piece of the template that it quotes, which may be a pattern."""
+    argv = ["chezmoi", "--source", source, "--persistent-state", scratch + "/state.boltdb",
+            "--cache", scratch + "/cache"]
+    if config and isf(config):
+        argv += ["--config", config]
+    argv += ["execute-template", "--file", path]
+    rc, text = spawn(argv, stdin=os.devnull)
+    if rc == 0:
+        return text, ""
+    if not which("chezmoi"):
+        return None, "chezmoi is not on PATH"
+    said = [ln.strip() for ln in lines_of(spawn(argv, stdin=os.devnull, merge_err=True)[1]) if ln.strip()]
+    return None, re.sub(r"executing .*? at <.*?>: ", "", said[-1])[:400] if said else "it gave no error text"
+
+
+def layer_text(path, scratch):
+    """(the text that an apply gives the layer's file PATH, or None where chezmoi can't render it; its error)"""
+    if not path.endswith(".tmpl"):
+        return read_text(path), ""
+    return render(OSRC, path, scratch, HOME + "/.config/chezmoi/overlay/chezmoi.toml")
+
+
+def write_text(path, text):
+    with open(path, "wb") as f:
+        f.write(_bytes(text))
+
+
+def pattern_lines(text):
+    """How many lines of a pattern file are no comment and not blank. leak-guard reads the first one only."""
+    return sum(not re.match(SP + r"*(#|$)", ln) for ln in lines_of(text))
+
+
+def leak_examples():
+    """The layer's made-up lines: {line number: (is it to be caught, text)}. None where they can't be used."""
+    path = OSRC + "/LEAK-EXAMPLES"
+    text = read_text(path)
+    if text is None:
+        miss("LEAK-EXAMPLES (made-up lines that the leak patterns must catch, and some that they must let "
+             "pass; example: overlay-skeleton/LEAK-EXAMPLES.example)")
+        return None
+    lines = {}
+    good = "\0" not in text
+    for n, kind, said in tab_rows(path):
+        if kind not in ("catch", "pass") or not said.strip():
+            miss("LEAK-EXAMPLES line %d is neither `catch` nor `pass`, then a tab and a made-up line" % n)
+            good = False
+            continue
+        lines[n] = (kind == "catch", said.replace(SPLIT, ""))
+    if not good:
+        if "\0" in text:
+            miss("LEAK-EXAMPLES holds a NUL byte, so git takes it for a binary file")
+        return None
+    for want, kind in ((True, "catch"), (False, "pass")):
+        if not any(caught is want for caught, _ in lines.values()):
+            miss("LEAK-EXAMPLES has no `%s` line, so the leak patterns are tried on one side only" % kind)
+            good = False
+    return lines if good else None
+
+
+def check_leak_patterns(scratch):
+    """The layer has leak patterns, and the real guard judges each line of LEAK-EXAMPLES as the layer says.
+    A line that goes the wrong way is named by its number, never by its text. The guard's own output isn't
+    printed, since it names the term."""
+    files = {}
+    # Every stub is named in one run, so that a person fills them in one go.
+    stubs = [f for f in ("LEAK-EXAMPLES",) if STUB_MARK in (read_text(OSRC + "/" + f) or "")]
+    for name in ("git-leak-markers", "git-leak-sensitive", "git-leak-allow"):
+        path = layer_file("dot_dotlocal", name)
+        if path is None:
+            continue
+        text, why = layer_text(path, scratch)
+        if text is None:
+            return unchecked("leak-patterns", "chezmoi could not render the template of %s: %s" % (name, why))
+        if STUB_MARK in text:
+            stubs.append("dot_dotlocal/" + name)
+        files[name] = text
+    for rel in sorted(stubs):
+        stub(rel)
+    if stubs:
+        return None
+    pair = ("git-leak-markers", "git-leak-sensitive")
+    hidden = [n for n in pair if n not in files and any("encrypted_" in x and n in x for x in leak_files())]
+    if not hidden and not any(pattern_lines(files.get(n, "")) for n in pair):
+        return miss("leak patterns: neither dot_dotlocal/git-leak-markers nor dot_dotlocal/git-leak-sensitive "
+                    "holds one, so nothing private is kept out of a public place (examples: overlay-skeleton/dot_dotlocal/)")
+    if isf(FD_PATH) and cmd_out(fleet_decl([OSRC, "leakPolicy"])[1]) == "strict":
+        miss("leak patterns: the fleet record declares this layer's own repository strict (leakPolicy), but the "
+             "layer holds the private patterns themselves; declare it internal or private")
+    empty = [n for n in pair if n not in hidden and not pattern_lines(files.get(n, ""))]
+    if empty:
+        return miss("leak patterns: %s holds none, so leak-guard refuses every commit in every strict "
+                    "repository; give each of the two files a pattern" % empty[0])
+    more = [n for n in pair if pattern_lines(files.get(n, "")) > 1]
+    for name in more:
+        miss("leak patterns: %s holds %d pattern lines, and leak-guard reads only the first; join them into one "
+             "with `|`" % (name, pattern_lines(files[name])))
+    if more:
+        return None
+    if hidden:
+        return unchecked("leak-patterns", "encrypted in the source: %s" % " ".join(hidden))
+    lines = leak_examples()
+    if lines is None:
+        return None
+    guard = BSRC + "/private_dot_local/bin/executable_leak-guard"
+    lacking = [t for t in ("git", "grep", "yq") if not which(t)]
+    if lacking or not isf(guard) or not isf(FD_PATH):
+        return unchecked("leak-patterns", "needs %s" % (" and ".join(lacking) or "the base's leak-guard and fleet-decl"))
+    env = scratch_env(scratch)
+    # A record that declares one project elsewhere, so that the scratch repository is a strict one.
+    env["FLEET_RECORD"] = scratch + "/record.yaml"
+    write_text(env["FLEET_RECORD"], "projects:\n  seed:\n    scope: seed\n")
+    os.mkdir(env["HOME"] + "/.dotlocal")
+    for name, text in files.items():
+        write_text(env["HOME"] + "/.dotlocal/" + name, text)
+    repo = scratch + "/repo"
+    os.mkdir(repo)
+    # The staged file has each line at its own number, so the guard's numbers are LEAK-EXAMPLES's.
+    write_text(repo + "/leak-examples",
+               "".join(lines[n][1] + "\n" if n in lines else "\n" for n in range(1, max(lines) + 1)))
+    for argv in (["git", "init", "-q", "."], ["git", "add", "-f", "leak-examples"]):
+        if spawn(argv, env=env, capture=False, cwd=repo)[0] != 0:
+            return unchecked("leak-patterns", "git could not make a scratch repository")
+    rc, said = spawn([sys.executable, guard, "pre-commit"], env=env, merge_err=True, stdin=os.devnull, cwd=repo)
+    if not (rc == 0 or (rc == 1 and "\nleak-guard: BLOCKED" in "\n" + said)):
+        return miss("leak patterns: leak-guard could not run them (exit %d); is each pattern a valid `grep -E` one?" % rc)
+    # {line number: what the guard says of it}: "  marker: ..." for git-leak-markers, "  sensitive: ..." for the other.
+    caught = {int(n): what for n, what in re.findall(r"(?m)^leak-guard: staged leak-examples:([0-9]+):(.*)", said)}
+    wrong = 0
+    for name, word in zip(pair, ("  marker: ", "  sensitive: ")):
+        if not any(want and word in caught.get(n, "") for n, (want, _) in lines.items()):
+            miss("leak patterns: %s catches none of the `catch` lines of LEAK-EXAMPLES, so nothing shows that its "
+                 "pattern works; mend the pattern, or add a line that it must catch" % name)
+            wrong += 1
+    for n in sorted(lines):
+        if lines[n][0] and n not in caught:
+            miss("leak patterns: LEAK-EXAMPLES line %d is to be caught, and the guard lets it pass" % n)
+            wrong += 1
+        elif not lines[n][0] and n in caught:
+            miss("leak patterns: LEAK-EXAMPLES line %d is to pass, and the guard refuses it" % n)
+            wrong += 1
+    if not wrong:
+        note("OK          leak patterns: the guard judges each of the %d made-up lines as LEAK-EXAMPLES says, and each "
+             "of the two patterns catches one"
+             % len(lines))
+    return None
+
+
+def apply_suites():
+    """tests/apply-suites.py, whose functions read a settings fragment as the check after an apply does."""
+    import importlib.machinery
+    import importlib.util
+    path = os.path.join(os.path.dirname(HERE), "tests", "apply-suites.py")
+    loader = importlib.machinery.SourceFileLoader("apply_suites", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("apply_suites", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def at(settings, key):
+    for part in key:
+        settings = settings.get(part) if isinstance(settings, dict) else None
+    return settings
+
+
+def nest(key, value):
+    for part in reversed(key):
+        value = {part: value}
+    return value
+
+
+def real_home(value, scratch):
+    """VALUE with the real home wherever a fragment wrote out the scratch one ($HOME). Not `~`: the rule
+    Read($HOME/.netrc), with one slash, denies nothing there, and `~` would turn it into one that does."""
+    if isinstance(value, dict):
+        return {k: real_home(v, scratch) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(real_home(v, scratch) for v in value)
+    if isinstance(value, str):
+        for home in (os.path.realpath(scratch + "/home"), scratch + "/home"):      # the first may hold the second
+            value = value.replace(home, HOME)
+    return value
+
+
+def merge(script, fragment, env):
+    """The settings that the base's merge writes on a machine that has none yet, or None."""
+    import json
+    rc, text = spawn(["bash", script], env=dict(env, CLAUDE_SETTINGS_FRAGMENT=fragment), stdin=os.devnull)
+    try:
+        doc = json.loads(text) if rc == 0 else None
+    except ValueError:
+        doc = None
+    return doc if isinstance(doc, dict) else None
+
+
+def merged_settings(scratch, gate):
+    """The layer's settings after the base's real merge, for the checks of what they deny; None where they
+    can't be had, which is said once. GATE: is settings-merge itself wanted? Then a lost deny is reported."""
+    from pathlib import Path
+    names = "Claude settings (settings-merge, login-files, sending-and-running)"
+    template = BSRC + "/dot_claude/modify_settings.json.tmpl"
+    lacking = [t for t in ("chezmoi", "jq", "bash") if not which(t)]
+    if lacking or not isf(template) or not isf(FD_PATH):
+        return unchecked(names, "needs %s" % (" and ".join(lacking) or "the base's settings merge and fleet-decl"))
+    text, why = render(BSRC, template, scratch)
+    if text is None:
+        return unchecked(names, "chezmoi could not render the base's settings merge: %s" % why)
+    script = scratch + "/merge"
+    write_text(script, text)
+    env = scratch_env(scratch)
+    env["FLEET_RECORD"] = REC
+    base = real_home(merge(script, scratch + "/no-fragment", env), scratch)
+    if base is None:
+        return miss("settings: the base's own settings merge failed on an empty settings file")
+    note("NOT READ    settings: what managed settings set, what this machine's ~/.claude/settings.json holds already, "
+         "a project's own settings, and a seat's launch settings. The lines below judge what the base and the layer "
+         "declare. A managed setting can cancel the layer's denies, an allowRead in the live file stays, and a "
+         "project's or a seat's settings can add one")
+    source = layer_file("dot_dotlocal/claude", "settings-declared")
+    if source is None:
+        if gate:
+            note("info        settings: the layer declares none, so only the base's denies apply")
+        return base
+    text, why = layer_text(source, scratch)
+    if text is None:
+        return unchecked(names, "chezmoi could not render the layer's settings fragment: %s" % why)
+    fragment = scratch + "/settings-declared"
+    write_text(fragment, text)
+    tool = apply_suites()
+    saved = dict(os.environ)
+    try:
+        os.environ.clear()
+        os.environ.update(env)
+        said = real_home(tool.declared_settings(Path(fragment)), scratch)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    if said is None or isinstance(said, str):
+        why = ("holds the wrong type at %s" % said if said else
+               "fails, or doesn't print one JSON object with an object at `declared`")
+        # Red whichever of the three is wanted: with no fragment to read, no deny of the layer is there.
+        hint = "" if isinstance(said, str) else (
+            ". It ran with an empty scratch folder as $HOME, so a file that it reads there is missing")
+        if hint and not which("yq"):
+            hint += "; yq is not on PATH, and fleet-decl needs it"
+        return miss("settings: the layer's settings fragment %s, so the merge leaves it out with every deny in it%s"
+                    % (why, hint))
+    merged = real_home(merge(script, fragment, env), scratch)
+    if merged is None:
+        return miss("settings: the base's settings merge failed with the layer's fragment")
+    if gate:
+        lost = 0
+        for key in tool.merge_refuses(said[0]):
+            miss("settings: the merge refuses the fragment's %s, which holds a value that is no deny "
+                 "(blank, null or of a wrong type), and drops all of it" % key)
+            lost += 1
+        for whose, declared in (("base", base), ("layer's fragment", said[0])):
+            for key in DENY_KEYS:
+                entries = at(declared, key)
+                for entry in entries if isinstance(entries, list) else []:
+                    if tool.not_in_settings(merged, nest(key, [entry])):
+                        miss("settings: the merge loses a deny of the %s: %s %s" % (whose, ".".join(key), entry))
+                        lost += 1
+        if not lost:
+            note("OK          settings: each deny of the base and of the layer's fragment is in what the merge makes of an empty "
+                 "settings file")
+    return merged
+
+
+def full_path(p):
+    """A place of setup/login-places, or the path of a `Read(...)` rule, as an absolute path with no `/` at its
+    end. As written: no link and no `..` is followed."""
+    if p == "~" or p.startswith("~/"):
+        p = HOME + p[1:]
+    elif p.startswith("//"):
+        p = p[1:]
+    return p.rstrip("/")
+
+
+def sandbox_path(text):
+    """A path of the sandbox's own lists, from the root: there `/x` and `//x` are both absolute, and a relative
+    path starts at the settings file's folder (docs/reference/sandbox-grants.md)."""
+    if text == "~" or text.startswith("~/"):
+        text = HOME + text[1:]
+    elif not text.startswith("/"):
+        text = HOME + "/.claude/" + text
+    return "/" + text.lstrip("/")
+
+
+def real(path):
+    """PATH with each link and `..` followed, as sandbox-lock does. It opens nothing. None for a path that can't be
+    one, such as one with a NUL."""
+    try:
+        return os.path.realpath(path)
+    except ValueError:
+        return None
+
+
+def holds(folder, path):
+    """Is PATH the folder FOLDER, or inside it?"""
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+def denies(entry, place):
+    """Does the denyRead ENTRY keep a command out of the whole of PLACE? A pattern doesn't count, except `/**` at the
+    end, which is the folder itself. Nor does `/` or `/**` at the end of an entry that names a file."""
+    if not entry.strip():
+        return False
+    path, target = real(sandbox_path(re.sub(r"/\*\*$", "", entry) or "/")), real(full_path(place))
+    if path is None or target is None or (path == target and entry.endswith(("/", "/**")) and not place.endswith("/")):
+        return False
+    return holds(path, target)
+
+
+WILD = r"[*?\[{]"
+
+
+def may_reach(parts, names):
+    """Can a pattern, given as its folder names PARTS, match the path NAMES, a folder above it or a path inside it?
+    `*`, `?` and `[...]` stay within one name. In doubt it can: `[...]` counts as any character, and `**`,
+    `{...}` and `[[...]]` as any number of folders."""
+    from fnmatch import fnmatchcase
+    if fnmatchcase("/".join(names), "/".join(parts)):       # should a `*` match a `/` after all
+        return True
+    for part, name in zip(parts, names):
+        if "**" in part or "{" in part or "[[" in part:    # fnmatch reads no class inside a class
+            return name.startswith(re.split(WILD, part)[0])
+        if not fnmatchcase(name, re.sub(r"\[.[^\]]*\]", "?", part)):
+            return False
+    return True
+
+
+def any_case(path):
+    """PATH as an allowRead is compared: on macOS, whose file system ignores case by default, without regard to case.
+    A deny is always compared exactly, so that a doubt is red on both sides."""
+    return path.casefold() if path is not None and sys.platform == "darwin" else path
+
+
+def opens(entry, place):
+    """Can the allowRead ENTRY open PLACE again, in whole or in part? It can where it leads to the place, to a folder
+    above it, or to a path inside it. A plain path is read as `cancels()` of sandbox-lock reads it, which leaves out
+    a relative path, a pattern, and a path inside the place. A link that a pattern matches isn't followed. An entry
+    with a backslash may reach any place, since what it escapes isn't worked out here."""
+    if "\\" in entry:
+        return True
+    text = re.sub(r"(/\*{1,2})+$", "", entry) or "/"
+    target = any_case(real(full_path(place)))
+    path = any_case(real(sandbox_path(text)))
+    if path is None or target is None:
+        return False
+    if holds(path, target) or holds(target, path):
+        return True
+    names = text.split("/")
+    first = next((i for i, name in enumerate(names) if re.search(WILD, name)), None)
+    if first is None:
+        return False
+    rest = [any_case(name) for name in names[first:] if name not in ("", ".")]
+    if ".." in rest:            # where it leads depends on what the pattern matches
+        return True
+    start = sandbox_path("/".join(names[:first]) or ("/" if text.startswith("/") else ""))
+    for folder in (any_case(os.path.normpath(start)), any_case(real(start))):
+        for goal in (any_case(full_path(place)), target):
+            if holds(goal, folder):
+                return True
+            if holds(folder, goal) and may_reach(rest, goal[len(folder.rstrip("/")) + 1:].split("/")):
+                return True
+    return False
+
+
+def above(path):
+    """PATH and each folder above it."""
+    found = []
+    while path and path != "/":
+        found.append(path)
+        path = path.rpartition("/")[0]
+    return found
+
+
+def is_there(path):
+    """Is something at PATH? It is only asked for, never opened or listed. A path that can't be asked about
+    counts as there."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def open_ways(place, settings):
+    """(what the settings lack to keep sessions out of PLACE, a folder where it ends in `/`: the entries to add;
+    the allowRead entries that open it again, in whole or in part)"""
+    folder = place.endswith("/")
+    name = place.rstrip("/")
+    ups = above(full_path(place))
+    lacking = []
+    files = at(settings, ("sandbox", "filesystem"))
+    files = files if isinstance(files, dict) else {}
+    if not any(denies(x, place) for x in files.get("denyRead") or [] if isinstance(x, str)):
+        lacking.append("sandbox.filesystem.denyRead %s" % name)
+    opened = ["sandbox.filesystem.allowRead %s" % x for x in files.get("allowRead") or []
+              if isinstance(x, str) and opens(x, place)]
+    rules = [r for r in at(settings, ("permissions", "deny")) or [] if isinstance(r, str)]
+    # In a file tool's rule only `//x` and `~/x` are absolute: `/x` starts at the settings file's folder.
+    asked = [r[5:-1] for r in rules if r.startswith(("Read(//", "Read(~/")) and r.endswith(")")]
+    # A rule that ends in `/` matches a folder only, so it is no deny of a file.
+    exact = {full_path(r) for r in asked if not r.endswith("/**") and (folder or not r.endswith("/"))}
+    below = {full_path(r[:-3]) for r in asked if r.endswith("/**")}
+    if "Read" not in rules and not any(u in below for u in ups[1:]):
+        if ups[0] not in exact:
+            lacking.append("permissions.deny Read(%s)" % name)
+        if folder and ups[0] not in below:
+            lacking.append("permissions.deny Read(%s/**)" % name)
+    return lacking, opened
+
+
+def sandbox_off(settings):
+    """Why no denyRead of the settings holds for any command, each cause in words; the commands that
+    sandbox.excludedCommands lets run outside the sandbox, where none holds either; and what
+    sandbox.allowUnsandboxedCommands is, unless it is false."""
+    import json
+    box = at(settings, ("sandbox",))
+    box = box if isinstance(box, dict) else {}
+    causes = []
+    # Claude Code's default is off, and a quoted "true" isn't shown to turn it on (sandbox-lock's header).
+    if box.get("enabled") is not True:
+        causes.append("sandbox.enabled is %s (declare true)"
+                      % (json.dumps(box["enabled"]) if "enabled" in box else "not set"))
+    disabled = at(box, ("filesystem", "disabled"))
+    if disabled is True or disabled == "true":
+        causes.append("sandbox.filesystem.disabled is %s (take it out)" % json.dumps(disabled))
+    outside = [x.strip() for x in box.get("excludedCommands") or [] if isinstance(x, str) and x.strip()]
+    every = [x for x in outside if "*" in x and not x.strip("* \t:")]
+    causes += ["sandbox.excludedCommands holds %s, which is every command (take it out)" % x for x in every]
+    key = "allowUnsandboxedCommands"
+    asks = "" if box.get(key) is False else json.dumps(box[key]) if key in box else "not set"
+    return causes, [x for x in outside if x not in every], asks
+
+
+def check_login_files(settings, skipped):
+    """Each place of setup/login-places that exists here is denied to a session's commands and file tools."""
+    there = 0
+    causes, outside, asks = sandbox_off(settings)
+    for cause in causes:
+        miss("login files: no denyRead keeps a command out of a login place: %s" % cause)
+    bad = len(causes)
+    for _, place, program in tab_rows(HERE + "/login-places"):
+        if ("login-files", place.rstrip("/")) in skipped or not is_there(full_path(place)):
+            continue
+        there += 1
+        lacking, opened = open_ways(place, settings)
+        said = ["lack " + ", ".join(lacking)] if lacking else []
+        said += ["open it again, in whole or in part, by " + ", ".join(opened)] if opened else []
+        if said:
+            miss("login files: %s (%s) is on this machine, and a session may read it; the layer's settings %s"
+                 % (place, program.strip(), ", and ".join(said)))
+            bad += 1
+    if not bad:
+        note("OK          login files: %d listed place(s) on this machine, each denied by the layer's settings to "
+             "the file tools and to commands in the sandbox" % there)
+    if outside:
+        unchecked("login-files for sandbox.excludedCommands", "these commands run outside the sandbox, where no "
+                  "denyRead holds. One that can print a file, or start another program, can print every login on "
+                  "this machine, so read the list: %s" % "; ".join(outside))
+    if asks:
+        unchecked("login-files for sandbox.allowUnsandboxedCommands", "it is %s, so a session may ask to run a "
+                  "command outside the sandbox, where no denyRead holds. Declare false to close that way" % asks)
+
+
+def check_outside(settings, skipped):
+    """Each deny of setup/outside-denies is there. A rule covers a listed one when it is the same or when it
+    denies the whole tool. A rule with a `*` never counts alone, since nobody has yet seen one refuse a call.
+
+    So a listed deny with a `*` needs a pattern that reaches it, and exact names too: for the plain server, and
+    for each server that any exact rule of the layer names. Which other accounts there are, only the layer knows."""
+    from fnmatch import fnmatchcase
+    rules = [r for r in at(settings, ("permissions", "deny")) or [] if isinstance(r, str)]
+    exact = {r for r in rules if "*" not in r and "(" not in r}
+    named = {r if r.count("__") == 1 else r.rpartition("__")[0] for r in exact if r.startswith("mcp__")}
+    where = "sending and running elsewhere: "
+    bad = 0
+    servers = set()
+    for _, want, what in tab_rows(HERE + "/outside-denies"):
+        if ("sending-and-running", want) in skipped:
+            continue
+        lacking = []
+        tool = want.split("(")[0]
+        reached = any("*" in r and "(" not in r and fnmatchcase(tool, r) for r in rules)
+        if not (want in rules or tool in rules or ("*" in want and reached)):
+            lacking.append(want)
+        if "*" in want:
+            server, _, tool = want.rpartition("__")
+            mine = {s for s in named if fnmatchcase(s, server)} | {server.replace("*", "")}
+            servers |= mine
+            lacking += [s + "__" + tool for s in sorted(mine)
+                        if s not in exact and s + "__" + tool not in exact]
+        if lacking:
+            miss("%sthe layer's settings lack permissions.deny %s (%s)" % (where, ", ".join(lacking), what.strip()))
+            bad += 1
+            if reached and lacking != [want] or reached and "*" not in want:
+                note("            a `*` pattern alone isn't counted, since nobody has seen one refuse a call: give "
+                     "the exact name%s" % (" for each account's server" if "*" in want else ""))
+    if not bad:
+        note("OK          %severy listed deny that isn't left out is in the layer's settings" % where)
+        if servers:
+            note("            by exact name for %d server(s): %s. Another account's server has a name of its own, "
+                 "and only this layer can name it" % (len(servers), " ".join(sorted(servers))))
+
+
+def check_every_layer():
+    """The four checks, each run or left out."""
+    import tempfile
+    skipped = left_out()
+    for (name, entry), reason in skipped.items():
+        note("LEFT OUT    %s: %s" % ((name + " " + entry).strip(), reason))
+    wanted = [name for name in CHECKS if (name, "") not in skipped]
+    if not wanted:
+        return
+    # Two scratch homes: the guard's holds the pattern files, and the merge's holds nothing.
+    scratch = tempfile.mkdtemp(prefix="overlay-doctor.")
+    try:
+        for part in ("leak", "merge"):
+            os.mkdir(scratch + "/" + part)
+        if "leak-patterns" in wanted:
+            check_leak_patterns(scratch + "/leak")
+        if wanted == ["leak-patterns"]:
+            return
+        settings = merged_settings(scratch + "/merge", "settings-merge" in wanted)
+        if settings is None:
+            return
+        if "login-files" in wanted:
+            check_login_files(settings, skipped)
+        if "sending-and-running" in wanted:
+            check_outside(settings, skipped)
+    finally:
+        rmtree(scratch)
 
 
 # ============================================================================================
@@ -1374,15 +2370,7 @@ def trust_check_wanted():
     # from did (a machine without jq has always run Tier W). Only an explicit false turns it off.
     if not which("jq"):
         return True
-    import json
-    rc, text = spawn(["chezmoi", "data", "--format", "json"])
-    if rc != 0:
-        return True
-    try:
-        doc = json.loads(text)
-    except ValueError:
-        return True
-    return not (isinstance(doc, dict) and doc.get("trustCheck") is False)
+    return chezmoi_data().get("trustCheck") is not False
 
 
 def tier_w():
@@ -1509,7 +2497,8 @@ def run(argv):
     if mode == "triggers":
         tier_t()
         if fail != 0:
-            err("overlay-doctor --triggers: a trigger is missing or does not hash its input (above)\n")
+            err("overlay-doctor --triggers: a trigger is missing, does not hash its input, or includes a "
+                "missing file (above)\n")
             raise Exit(1)
         out("overlay-doctor --triggers: every input the layer ships has its trigger.\n")
         raise Exit(0)
@@ -1535,15 +2524,18 @@ def run(argv):
     require("dot_dotlocal/zshenv.tmpl", "private env layer")
     require("dot_config/nvim/spell/private.utf-8.add", "private spell tier (may be empty)")
     # ensure-keys required only where this domain actually signs.
-    if isf(gitconfig) and file_has(gitconfig, r"gpgsign" + SP + r"*=" + SP + r"*true"):
-        if not isf(OSRC + "/private_dot_local/bin/executable_ensure-keys"):
-            miss("private_dot_local/bin/executable_ensure-keys (gpgsign=true needs the signing-key preload)")
+    # A templated gitconfig is read as its text: a literal there may hold on some machine of the layer.
+    if any(file_has(f, r"gpgsign" + SP + r"*=" + SP + r"*true") for f in (gitconfig, gitconfig + ".tmpl")):
+        require("private_dot_local/bin/executable_ensure-keys",
+                "gpgsign = true needs it to load the signing key; a machine that doesn't sign sets gpgsign = false: "
+                "docs/reference/private-layer.md, \"The signing key: ensure-keys\"")
 
     # --- Tier C: domain-specific ---
     require("dot_dotlocal/Brewfile.role", "role Brewfile (private additions; the base self-includes it)")
     require("dot_dotlocal/ssh/config", "ssh host config")
     require("Devel/mani.yaml.tmpl", "fleet repo manifest (mani clones/syncs ~/Devel)")
     check_manifest()
+    check_seat_duties()
 
     tier_t()
     check_gitignore()
@@ -1558,6 +2550,7 @@ def run(argv):
     check_skills()
     check_signers()
     check_leak_guard()
+    check_every_layer()
     cross_layer()
     tier_p()
     tier_w()
@@ -1567,7 +2560,8 @@ def run(argv):
     if fail != 0:
         err(INCOMPLETE)
         raise Exit(1)
-    out("overlay-doctor: compliant — every required tier is present and filled.\n")
+    out("overlay-doctor: compliant — every required tier is present and filled.%s\n"
+        % (" NOT CHECKED: " + ", ".join(UNCHECKED) + "." if UNCHECKED else ""))
     raise Exit(0)
 
 

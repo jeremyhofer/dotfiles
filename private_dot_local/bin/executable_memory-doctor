@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 # memory-doctor — report on the health of the Claude auto-memory stores on this machine.
 #
 # WHY. A memory store has no owner, no history and no backup: it is not in git, nothing expires an

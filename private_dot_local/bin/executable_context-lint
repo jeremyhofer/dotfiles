@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """context-lint — check a repository's always-on agent context against the project context standard.
 
 WHY THIS EXISTS

@@ -52,6 +52,9 @@ avoids:
 - From Nx 24.0.3, "/ sits above the configured directory and belongs to another user (uid 65534)":
   no socket directory passes inside a bubblewrap sandbox.
 
+**Set `NX_SKIP_NATIVE_FILE_CACHE=true`, or Nx copies 27 MiB to `/tmp` per checkout.** The base does,
+for sessions and `wt-bootstrap`.
+
 Do not delete `/tmp/.nx/<uid>`: a terminal's running daemon keeps its sockets there. `--verbose`
 names a directory Nx rejected and why. Read `references/sockets-and-sandbox.md` when Nx fails on a
 socket, when you want a daemon in a sandbox, or when a repository pins Nx 24.0.0 to 24.0.2
@@ -165,12 +168,9 @@ worktree, where the files are real or absent.
 whole-repository input and spoils the next warm run (fewer cache hits). Give a relative path inside
 an ignored directory.
 
-**Under nested Nx the outer process writes the profile last** (Nx 24 reads the variable in
-`run-command.js`) and overwrites the inner run's per-task profile.
-
 **Splitting one cached test target into per-layer targets moves the cost; it does not only cut
 it.** Time both a top-layer and a bottom-layer edit against an adjacent control before landing a
-split. Read `references/measuring-and-plugins.md` when you plan a split.
+split. Read `references/measuring-and-plugins.md` when you plan a split or profile nested Nx.
 
 **Write `--graph=<file>` outside the workspace.** Inside it, a formatter's whole-repository check
 flags the file.

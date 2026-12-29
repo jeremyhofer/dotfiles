@@ -407,8 +407,8 @@ for cited in 'See `docs/real.md:32` for it.' 'See docs/real.md:32-37 in prose.' 
   put "$r" "$cited"
   assert_has "a file:line with no commit is reported: $cited" "[line-ref]" "$(run "$r")"
 done
-for fine in 'They are `thing.py:177` at `c599d63`.' 'See `c599d63:src/thing.py:147`.' \
-    'At commit 1234567, `thing.py:12` read so.' 'See `thing.py:12@c599d63a`.' \
+for fine in 'They are `thing.py:177` at `abc1234`.' 'See `abc1234:src/thing.py:147`.' \
+    'At commit 1234567, `thing.py:12` read so.' 'See `thing.py:12@abc1234d`.' \
     'It failed at 14:57, and again at 2026-12-21T09:05:00.' 'It listens on `localhost:8080`.' \
     'Reach `example.com:443` or `10.0.0.1:22` or `db.example.org:22`.' \
     'See http://localhost:3000/a.py:12 or `https://forge.example/o/r/a.py:12`.' \

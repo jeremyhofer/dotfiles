@@ -38,10 +38,9 @@ an edge the page does not cover. Headings follow the page's. Path:
   pushed; each scratch tree outside its temporary root (a scratch clone, a probe run directory). The
   seat that made a thing removes it once the work that needed it has landed, in this sitting, except
   a worktree, which a session can't remove:
-  - the worktree: the removal is the person's, in their own terminal (skill `working-in-worktrees`).
-    The handoff names each leftover worktree. When a removal list is due, what to hand over and to
-    whom: skill `working-in-worktrees`, "Removing it", step 4. The seat you report to passes the
-    command to the human.
+  - the worktree: it stays, since no removal is safe yet. Delete its rebuilt folders and leave it
+    (skill `working-in-worktrees`, "Removing it", step 4). Hand no one a removal.
+    The handoff names each leftover worktree.
   - the remote branch: `git-branch-gone <branch> --delete`, then confirm with `git ls-remote`;
   - one it keeps goes into the work's tracker entry with its reason; one it cannot remove goes in with
     what blocks it, for whoever can;

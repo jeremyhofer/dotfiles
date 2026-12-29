@@ -60,6 +60,8 @@ RUNNER = ("DOTFILES_SUITE_INPUTS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "
 # Set here whatever the caller holds (UV_OFFLINE: the caller's value stays).
 FIXED = {
     "TERM": "dumb",
+    # Nx loads its compiled file from the checkout, and leaves no copy of it in /tmp/.nx.
+    "NX_SKIP_NATIVE_FILE_CACHE": "true",
     # mise: none of its configured variables, and nothing installed or fetched.
     "MISE_NO_ENV": "1",
     "MISE_EXEC_AUTO_INSTALL": "false",

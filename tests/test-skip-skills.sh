@@ -96,7 +96,7 @@ printf '%s\n' "$cfg" | grep -q 'skipSkills = \[\]' || { echo "FAIL: init did not
 
 # The per-machine switches: an old config without them gets each default written out; one that sets
 # each against its default keeps it (a false default-true switch included).
-for kv in 'alacrittyConfig = true' 'imageBump = true' 'devTls = false' 'machineSnapshot = false' \
+for kv in 'claudeHooks = true' 'alacrittyConfig = true' 'imageBump = true' 'devTls = false' 'machineSnapshot = false' \
           'toolchainFloor = false' 'nightlyAudit = false' 'trustCheck = true' 'installFoundation = true' 'sopsSecrets = true' 'slowSuiteCheck = true'; do
   printf '%s\n' "$cfg" | grep -qx "    $kv" || { echo "FAIL: init did not write the default $kv; got:"; echo "$cfg"; exit 1; }
 done

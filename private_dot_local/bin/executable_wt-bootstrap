@@ -63,6 +63,10 @@
 # is also the one wiring git hooks, so it goes before anything else that might depend on
 # them being in place).
 #
+# NO COPY OF NX'S COMPILED FILE. Every install gets NX_SKIP_NATIVE_FILE_CACHE=true. Without it, the
+# post-install script of the package nx copies its compiled file (about 27 MiB) to /tmp/.nx, one
+# copy for each worktree, and many worktrees fill /tmp. With it, Nx loads the file from the worktree.
+#
 # A PRIVATE REGISTRY'S TOKEN, ASKED FOR PER INSTALL. A machine may give a registry's read token only
 # to a command run with a named mise environment (MISE_ENV=<name>, which loads mise's
 # config.<name>.toml). A domain says so in ~/.dotlocal/wt-bootstrap/registry-env
@@ -120,7 +124,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -C) dirs="$dirs${dirs:+
 }${2:-.}"; count=$((count + 1)); shift 2 ;;
-    -h|--help) sed -n '2,111p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,115p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf 'wt-bootstrap: unknown argument: %s\n' "$1" >&2; exit 1 ;;
   esac
 done
@@ -202,7 +206,7 @@ frozen_install() {
   if [ -z "$reg_name" ]; then
     require_cmd "$1" "$lock"
     printf 'wt-bootstrap: %s%s\n' "$tag" "$*" >&2
-    "$@"
+    NX_SKIP_NATIVE_FILE_CACHE=true "$@"
     return
   fi
   shims="${DOTFILES_MISE_SHIMS:-}"
@@ -225,7 +229,7 @@ frozen_install() {
   done
   printf 'wt-bootstrap: %s%s with mise environment %s\n' "$tag" "$*" "$reg_name" >&2
   shift
-  MISE_ENV="$envs" "$shim" "$@"
+  NX_SKIP_NATIVE_FILE_CACHE=true MISE_ENV="$envs" "$shim" "$@"
 }
 
 bootstrap_dir() {

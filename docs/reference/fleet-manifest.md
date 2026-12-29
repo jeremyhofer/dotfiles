@@ -26,10 +26,13 @@ allowed (other tools may read the file), except near-misses of the `leak*`, `can
 ## What reading it means for a missing or broken file
 
 `fleet-decl` exits 1 for "this repository declares nothing" and 2 for "the manifest cannot be read".
-A tool that enforces something treats 2 as a refusal, never as "nothing declared": `leak-guard`
-refuses the commit, and so does `run-repo-gates` when a repository has a gate it would have to
-classify. An ABSENT file currently counts as unreadable (exit 2); treating absence as "nothing
-declared" is a known improvement still to make.
+A tool that enforces something treats 2 as a refusal, never as "nothing declared". `leak-guard`
+refuses the commit. So does `run-repo-gates`, when a repository has a gate it would have to classify.
+
+`fleet-decl` itself also exits 2 for an ABSENT file, so each tool that must tell the two apart looks
+for the file first. `run-repo-gates` reads nothing at the manifest's path as "nothing declared". It
+does not run the gate, says so in one line, and lets the commit or push through. This holds with or
+without `fleet-decl`. A folder or a link with no target at that path is not absence, and it refuses.
 
 ## Project keys
 
@@ -89,9 +92,10 @@ Every other tag is the domain's own vocabulary and only selects.
 | `canonicalLaunchModel` | a model id | the session launcher | yes when `canonical` is set; `canonicalDefaults` may supply it |
 | `canonicalRemoteControl` | `true` or `false` | the session launcher | no. Overrides the machine's `remote-control` key in `fleet-canonicals`' config for this canonical: when true, `up`, `refresh` and `resume --fork` launch it with `--remote-control <name>`, reachable from the Claude app under its name |
 | `canonicalBgIsolation` | `none` or `worktree` | the session launcher | no. The `worktree.bgIsolation` of the seat's launch settings, so two seats of one repository can differ. `none` lets the session edit the working copy. `worktree`, Claude Code's default, makes it enter a worktree first. `up`, `refresh` and `resume --fork` pass it, over the value in the seat's launch file. A differing file value gets a line on stderr, and the file's other `worktree` keys stay. A plain `resume` wakes a session with its saved options. Another value, or a record that can't be read, refuses the launch. `fleet-decl --check` reports `[canonicalBgIsolation-value]`. An empty string is refused too. A YAML null (`null`, `~` or nothing) means not set |
+| `canonicalMcpConfig` | an absolute path under `/usr/local/lib/`, or `claude/seats/<name>.json` relative to `${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}`. Neither has a `.`, `..` or empty part, or a symbolic link on it (below that root, for the second). The second has no glob | `fleet-canonicals`. `up`, `refresh` and `resume --fork` pass it as `--mcp-config <absolute path>`, right before `--settings`. Read it with `fleet-decl --canonical <name> canonicalMcpConfig` | no. The MCP server file of this one seat. Another value, a null too, is `[canonicalMcpConfig-value]` in `fleet-decl --check`. The key's read then exits 2, which refuses the start. A link is judged on the parts of the path that exist on the machine that reads it. So a file that is not installed passes the record, and the launch refuses it. The launch wants a file it can read, in JSON, with an `mcpServers` object. For a file under `/usr/local/lib/` it also wants the file and every folder above it root's, none writable by group or others. `resume` never wakes such a seat in place. `canonicalDefaults` supplies no such key. See [`fleet-sessions.md`](fleet-sessions.md#a-seats-own-mcp-server) |
 | `canonicalAutostart` | `true` or `false`, unquoted (`fleet-decl --check` refuses anything else) | the session launcher | no. Whether a bare `up` starts this canonical (and so `resume-at`, which runs a bare `up` after a usage reset). `false` makes it an on-demand seat: it starts only when named (`up <name>`, `refresh`, `resume`, a queued request) or under `up --all`, and `status` shows it down as `off (on demand)`, not `MISSING`. Unset, the machine's `autostart-default` in `fleet-canonicals`' config applies, and with that unset too the canonical autostarts |
 | `canonicalMachines` | list of hostnames, each exactly as `hostname` prints it on that machine (a whole, case-sensitive match; not an alias or a free label) | the session launcher | yes when `canonical` is set; `canonicalDefaults` may supply it. A machine expects, and launches, only the canonicals that list its `hostname`, so a name that does not match leaves the canonical unexpected there, silently |
-| `canonicalRole` | `director`, `program-manager`, `project`, `builder` or `independent` | the session launcher, which picks the seat's opening lines by it | no. The seat's role. `independent` is a seat that loads none of the role lines and is not managed: it has no `canonicalManager` (`[canonicalManager-role]`) and starts with only its `canonicalDuties` file, if it declares one. In a record where no seat has a role, every seat starts as it always did; once any seat has one, a launch of a seat without one is refused. `fleet-decl --check` reports `[canonicalRole-value]` for any other value |
+| `canonicalRole` | `director`, `program-manager`, `project`, `builder`, `assistant` or `independent` | the session launcher, which picks the seat's opening lines by it | no. The seat's role. `independent` is a seat that loads none of the role lines and is not managed: it has no `canonicalManager` (`[canonicalManager-role]`) and starts with only its `canonicalDuties` file, if it declares one. `assistant` is a seat whose owner drives its project. The owner alone orders its work. The director may set its standards, and may refresh, start or stop it. The director never orders what it builds. Its lines are its own, so the shared lines are not added. It needs `canonicalWrites`. Like `independent`, it has no `canonicalManager` (`[canonicalManager-role]`), and a launch with a manager is refused. In a record where no seat has a role, every seat starts as it always did; once any seat has one, a launch of a seat without one is refused. `fleet-decl --check` reports `[canonicalRole-value]` for any other value |
 | `canonicalManager` | a seat name | the session launcher | no. The seat's program manager, which must be another declared seat (`[canonicalManager-seat]`). Required for a builder seat |
 | `canonicalWrites` | list of project names of this record | the session launcher, which lets the seat write each one's directory and refuses the rest of the record's repositories and data (`fleet-canonicals access` prints the result; [`fleet-sessions.md`](fleet-sessions.md)) | no. The repositories the seat may write. A repository is written by at most one seat: `--check` reports `[canonicalWrites-claimed]` for one that two seats list, and `[canonicalWrites-value]` for a name that is no project of the record |
 | `canonicalData` | list of directories, each absolute or `~/`-relative, narrower than `/` or `~`, with no `.` or `..` component and no glob | the session launcher, which lets the seat write each and refuses the other seats' (`fleet-canonicals access`) | no. The data folders the seat looks after. A folder has one seat (`[canonicalData-claimed]`, `[canonicalData-value]`). **It must not be, or lie inside, a `liveDataPaths` path of any project**: `--check` reports `[liveDataPaths-overlap]`, and a launch whose write folder does is refused (see `liveDataPaths`) |
@@ -140,10 +144,20 @@ branches, drops the refspec and remote-tracking ref of a branch no longer declar
 REPORTS a local branch or worktree for it, since either may hold unpushed work.
 
 `fleet-repo check` compares the declaration with the disk (exit 0 clean, 1 drift, 2 manifest
-unusable) and `fleet-repo update` fast-forwards a repository's worktrees, holding any it could
-change under someone (`--all`: every repository cloned here); `fleet-repo --help` has
-the details. With no project named, `check` examines every bare entry and every standard entry that
-declares `branch:`, so a machine whose manifest declares no standard entries sees no change.
+unusable). With no project named, it examines every bare entry and every standard entry that
+declares `branch:`. So a machine whose manifest declares no standard entries sees no change.
+
+`fleet-repo update` fast-forwards a repository's worktrees, holding any it could change under someone.
+With `--all` it does every repository cloned here. It takes the remote's address from `url`, not from
+the checkout's `origin`. It runs no hook or filter of the checkout's own, so it holds a checkout that
+needs one. It also holds a partial clone (`container.filter`) and Git LFS with a `file://` or path
+`url`.
+
+Its git can write only the checkout (`bwrap` or `sandbox-exec`), so inside a session's sandbox it
+holds every checkout. Its `PATH` has no mise shim folder, so a program that exists only as a shim
+isn't found. It follows no symbolic link inside the checkout: a declared worktree behind one is not
+updated, with exit 1. Where that tool is missing, or cannot start outside a sandbox, it also exits 1.
+`fleet-repo --help` has the details.
 
 `fleet-repo update` on an entry with no `url` is an error (exit 2). With `--skip-no-url`, which a
 session launch passes, it is one line and exit 0: there is nothing to update from.
@@ -259,7 +273,7 @@ settings is exempt from `leakPolicy`: no path resolves to it, so a policy would 
 
 A top-level `canonicalDefaults:` map holds values that each seat would otherwise repeat. A project that
 declares `canonical` takes each value that its own entry doesn't hold, with limits for three keys. `canonicalManager` goes to no director,
-program-manager or independent seat, nor to the manager itself. `canonicalRegister` and `canonicalDecisions`
+program-manager, assistant or independent seat, nor to the manager itself. `canonicalRegister` and `canonicalDecisions`
 go to builder seats only.
 
 ```yaml
@@ -278,7 +292,7 @@ canonicalDefaults:
   `canonicalDecisions` and `canonicalActiveLimit`.
 - Every other key is left out, and `fleet-decl --check` reports `[canonicalDefaults-key]`. `canonical`,
   `canonicalIdentity` and `canonicalLaunchDir` name one seat. `canonicalRole`, `canonicalWrites`,
-  `canonicalData`, `canonicalLaunchSettings`, `canonicalDuties` and `canonicalOwnFiles` say what a seat is
+  `canonicalData`, `canonicalLaunchSettings`, `canonicalMcpConfig`, `canonicalDuties` and `canonicalOwnFiles` say what a seat is
   or may reach, so each seat states them itself.
 - A default `canonicalManager` changes what a project seat is told. Its start lines then name that manager
   as one who gives it orders, and as the one it reports to. A seat with no role takes the key too.
@@ -292,5 +306,5 @@ canonicalDefaults:
 
 ## A starting point
 
-`overlay-skeleton/Devel/mani.yaml.tmpl.example` carries every key above, commented, for a new
-domain to fill in. Run `fleet-decl --check` after writing it.
+`overlay-skeleton/Devel/mani.yaml.tmpl.example` carries the keys that a first set of repositories
+and seats needs, for a new domain to fill in. Run `fleet-decl --check` after writing it.

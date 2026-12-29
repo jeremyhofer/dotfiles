@@ -1,39 +1,64 @@
+{{- /* pin: the lines of an entry that say what is downloaded, from one pin of .chezmoidata.yaml. Every entry
+     below takes its address from here, so none is without a checksum: a pin with a missing or malformed
+     field stops the render, and with it the apply, before anything is written.
+
+     WHY THE CHECKSUM. chezmoi installs from the copy it keeps in ~/.cache/chezmoi/external, and with no
+     checksum it installs whatever stands there under the address's name. With one, it refuses a file that
+     differs, whether the download or the kept copy changed.
+
+     An entry has no refreshPeriod: a pinned version's content never changes, so nothing is fetched twice.
+     setup/external-pins says when a newer version is out, and moves a pin. */ -}}
+{{- define "pin" -}}
+{{- $ref := printf "%v" .ref -}}
+{{- $sum := printf "%v" .sha256 -}}
+{{- if not (regexMatch "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$" (printf "%v" .repo)) -}}
+{{-   fail (printf "external pin %s: repo is not <owner>/<name> (.chezmoidata.yaml)" .name) -}}
+{{- end -}}
+{{- if not (regexMatch "^([0-9a-f]{40}|refs/tags/v[0-9]{1,9}([.][0-9]{1,9}){1,3})$" $ref) -}}
+{{-   fail (printf "external pin %s: it names no version. Give a full commit id, or a version such as 1.2.3 for a skill (.chezmoidata.yaml)" .name) -}}
+{{- end -}}
+{{- if not (regexMatch "^[0-9a-f]{64}$" $sum) -}}
+{{-   fail (printf "external pin %s: sha256 is not 64 lowercase hex digits (.chezmoidata.yaml)" .name) -}}
+{{- end -}}
+url = "https://github.com/{{ .repo }}/archive/{{ $ref }}.tar.gz"
+    checksum.sha256 = "{{ $sum }}"
+{{- end -}}
+{{- define "commit pin" -}}
+{{- $row := index .pins .name -}}
+{{- if not $row -}}{{- fail (printf "external pin %s is missing (.chezmoidata.yaml)" .name) -}}{{- end -}}
+{{- template "pin" (dict "name" .name "repo" $row.repo "ref" $row.commit "sha256" $row.sha256) -}}
+{{- end -}}
 # All externals are archives, not git-repos, deliberately: a global git URL rewrite
 # (https://github.com/ -> SSH) turns anonymous git fetches into key-requiring SSH fetches,
-# and chezmoi aborts the whole apply part-way when an external refresh fails — which bites
-# hardest on a dormant machine (externals stale past refreshPeriod, agent keys not yet
-# loaded) where the pending change set is largest. Archives download over chezmoi's own
+# and a failed external stops the whole apply. Archives download over chezmoi's own
 # HTTP client: git is never invoked, no key is ever needed, and the rewrite (kept for
 # everything else by preference) is irrelevant here. `exact` keeps each tree pristine,
 # which also cleaned up the legacy .git dirs from the old git-repo deployments.
 
 [".oh-my-zsh"]
     type = "archive"
-    url = "https://github.com/ohmyzsh/ohmyzsh/archive/master.tar.gz"
+    {{ template "commit pin" (dict "name" "oh-my-zsh" "pins" .external_archives) }}
     exact = true
     stripComponents = 1
-    refreshPeriod = "168h"
 
 [".oh-my-zsh/custom/plugins/nx-completion"]
     type = "archive"
-    url = "https://github.com/jscutlery/nx-completion/archive/main.tar.gz"
+    {{ template "commit pin" (dict "name" "nx-completion" "pins" .external_archives) }}
     exact = true
     stripComponents = 1
-    refreshPeriod = "168h"
 
 [".tmux/plugins/tpm"]
     type = "archive"
-    url = "https://github.com/tmux-plugins/tpm/archive/master.tar.gz"
+    {{ template "commit pin" (dict "name" "tpm" "pins" .external_archives) }}
     exact = true
     stripComponents = 1
-    refreshPeriod = "168h"
 
 {{/* Pinned third-party skills, generated from .chezmoidata.yaml `skill_externals`.
 
-     PINNED TO A TAG, deliberately unlike every external above. Those deliver shell code that is
-     already trusted; a skill delivers INSTRUCTIONS AN AGENT OBEYS, so an unattended refresh could
-     change what a session is told with nobody reviewing it. A default branch routinely runs well
-     ahead of its newest release, so tracking one deploys content that no release ever contained.
+     PINNED TO A RELEASE, not to a commit as the archives above. A skill delivers INSTRUCTIONS AN
+     AGENT OBEYS, and a default branch routinely runs well ahead of its newest release, so a commit
+     from it can deploy content that no release ever contained. A tag can be moved upstream; the
+     checksum then refuses the archive.
 
      stripComponents and the include glob are DERIVED from `subtree` rather than hand-written:
      the archive root is one component, so stripping (1 + depth of subtree) lands SKILL.md at the
@@ -44,9 +69,10 @@
 {{ range .skill_externals -}}
 {{ $root := printf "%s-%s" (base .repo) .version -}}
 {{ $strip := add 1 (len (splitList "/" .subtree)) -}}
+{{ $pin := dict "name" .name "repo" .repo "ref" (printf "refs/tags/v%s" .version) "sha256" .sha256 -}}
 [".claude/skills/{{ .name }}"]
     type = "archive"
-    url = "https://github.com/{{ .repo }}/archive/refs/tags/v{{ .version }}.tar.gz"
+    {{ template "pin" $pin }}
     exact = true
     stripComponents = {{ $strip }}
     include = ["*/{{ .subtree }}/**"]
@@ -56,6 +82,6 @@
      that gets forgotten in a bump -- hence templated from the same single source. */}}
 [".claude/skills/{{ .name }}/LICENSE"]
     type = "archive-file"
-    url = "https://github.com/{{ .repo }}/archive/refs/tags/v{{ .version }}.tar.gz"
+    {{ template "pin" $pin }}
     path = "{{ $root }}/LICENSE"
 {{ end -}}

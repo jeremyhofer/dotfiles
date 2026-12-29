@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """disk-audit -- where is the disk going? A read-only audit that names what holds the space.
 
     disk-audit report [--json] [--pin PATH]...   the audit, now (unprivileged)

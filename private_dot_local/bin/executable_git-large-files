@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"""git-large-files: refuse a commit that stages a file over the repository's size limit.
+#!/usr/bin/python3 -I
+"""git-large-files: refuse a commit that stages a file over the size limit, or an empty sandbox placeholder.
 
 usage: git-large-files [--hook pre-commit]
 
@@ -12,7 +12,15 @@ blob in the index (so a Git LFS pointer, a file of about 130 bytes, passes, and 
 whose attributes send it to LFS). A deleted file is not checked, and neither is a submodule. A
 file is over the limit when its blob is MORE than `limit-kb` x 1024 bytes. The sizes come from
 two git launches for the whole commit (one `git diff --cached --raw -z`, one
-`git cat-file --batch-check`), however many files are staged.
+`git cat-file --batch-check`), however many files are staged. Only an empty file under a masked name,
+as the next paragraph has it, costs a few more.
+
+AND A NEW EMPTY FILE UNDER A NAME THAT A CLAUDE CODE SANDBOX MASKS (`.mcp.json`, `.bashrc`,
+`.claude/settings.json` and others, at any depth). The sandbox leaves such files in a checkout while a
+command runs, and `git add -A` stages them. Once committed and untracked again they stay behind as
+ordinary files, which `land` then refuses as changes. A file of that name with content passes, and
+so does emptying one that history holds, and one that a branch being merged already holds. A moved one counts as new, and so does
+one that `merge --squash` or a cherry-pick brings. `allow` lets one through.
 
 CONFIG. `.large-files` at the repository root, read from the working tree: `key: value` lines,
 `#` starts a comment. A missing file means the defaults. An unknown key, or a limit that is not a
@@ -57,6 +65,7 @@ import fnmatch
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -68,6 +77,15 @@ DEFAULT_ALLOW = ["package-lock.json", "*.lock", "pnpm-lock.yaml"]   # generated 
 KEYS = ("limit-kb", "allow")
 HINT = ("hint: commit large files with Git LFS, or raise `limit-kb:` or add `allow: <glob>` in "
         ".large-files at the repository root.")
+
+
+# The names a sandbox masks, as a path ending. land's list, whose comment names every copy.
+PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
+                     ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
+                     ".claude/settings.local.json", ".idea", ".vscode",
+                     ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
+                     ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+                     ".claude/scheduled_tasks.json", ".claude/skills", ".claude/workflows")
 
 
 class Fail(Exception):
@@ -119,13 +137,14 @@ def allowed(rel: str, globs: list[str]) -> bool:
     return False
 
 
-def staged_blobs(root: pathlib.Path) -> list[tuple[str, str]]:
-    """(path, blob id) of every staged added, modified, renamed or copied file, submodules
+def staged_blobs(root: pathlib.Path) -> list[tuple[str, str, bool]]:
+    """(path, blob id, whether the path is new) of every staged added, modified, renamed or copied file, submodules
     excluded. Only EXACT renames are detected (`--find-renames=100%`): the blob is already in
     history, so moving it adds no byte and it is skipped. A rename that also changes the content is
     not detected as one, so it is an added file and judged. A copy (from a user's
-    `diff.renames=copies`) is judged: its new path holds the blob."""
-    out = git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--find-renames=100%",
+    `diff.renames=copies`) is judged: its new path holds the blob. An empty file is never the source of a
+    rename: every empty file has the same blob, so a deleted one would hide a new placeholder."""
+    out = git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--find-renames=100%", "--no-rename-empty",
               "--diff-filter=ACMR", cwd=root).decode(errors="surrogateescape")
     fields = [f for f in out.split("\0") if f]
     found = []
@@ -142,7 +161,7 @@ def staged_blobs(root: pathlib.Path) -> list[tuple[str, str]]:
             continue
         if status[:1] == "R" and meta[2] == meta[3]:
             continue
-        found.append((path, meta[3]))
+        found.append((path, meta[3], status[:1] != "M"))
     return found
 
 
@@ -155,6 +174,17 @@ def blob_sizes(root: pathlib.Path, ids: list[str]) -> dict[str, int]:
         if len(parts) == 2 and parts[1].isdigit():
             sizes[parts[0]] = int(parts[1])
     return sizes
+
+
+def merged_in(root: pathlib.Path, path: str, blob: str) -> bool:
+    """Whether a branch that this commit merges already holds `path` with this blob. Ending a merge must not
+    be refused for it: taking it out would undo that branch's work."""
+    heads = root / git("rev-parse", "--git-path", "MERGE_HEAD", cwd=root).decode().rstrip("\n")
+    try:
+        parents = heads.read_text().split()
+    except OSError:
+        return False
+    return any(blob.encode() in git("ls-tree", parent, "--", path, cwd=root).split() for parent in parents)
 
 
 def fleet_decl(fd: str, args: list[str]) -> tuple[int, str]:
@@ -237,24 +267,34 @@ def main(argv: list[str]) -> int:
     if hook and not applies_here(root):
         return 0
     limit_kb, allow = load_config(root)
-    blobs = [(p, b) for p, b in staged_blobs(root) if not allowed(p, DEFAULT_ALLOW + allow)]
+    blobs = [b for b in staged_blobs(root) if not allowed(b[0], DEFAULT_ALLOW + allow)]
     if not blobs:
         return 0
-    sizes = blob_sizes(root, sorted({b for _, b in blobs}))
-    over = []
-    for path, blob in blobs:
+    sizes = blob_sizes(root, sorted({b for _, b, _ in blobs}))
+    over, masks = [], []
+    for path, blob, new in blobs:
         size = sizes.get(blob)
         if size is None:
             raise Fail(f"cannot read the size of {path} ({blob})")
         if size > limit_kb * 1024:
             over.append((path, size))
+        if size == 0 and new and any(path == p or path.endswith("/" + p) for p in PLACEHOLDER_NAMES) \
+                and not merged_in(root, path, blob):
+            masks.append(path)
     for path, size in over:
         print(f"{SCRIPT}: {path}: {size / 1024:,.1f} KB is over the {limit_kb} KB limit",
               file=sys.stderr)
     if over:
         print(HINT, file=sys.stderr)
-        return 1
-    return 0
+    for path in masks:
+        print(f"{SCRIPT}: {path}: empty, and most likely a placeholder that a Claude Code sandbox left",
+              file=sys.stderr)
+    if masks:
+        top = shlex.quote(str(root))
+        print("hint: take it out of the commit, and leave the file: a running session may be using it. For one\n"
+              "  that you do want, add `allow: <glob>` in .large-files at the repository root.\n"
+              f"    git --literal-pathspecs -C {top} reset -q -- {' '.join(shlex.quote(p) for p in masks)}", file=sys.stderr)
+    return 1 if over or masks else 0
 
 
 if __name__ == "__main__":

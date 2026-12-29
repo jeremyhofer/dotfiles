@@ -36,8 +36,9 @@ then the next; the old tool keeps working for the jobs not yet moved.
    `~/.dotlocal/skill-externals.yaml` (from a repository), or fragments of a base skill (a domain's
    specifics).
 6. **Move context:** global rules that the start file lacks into skills, or into `~/.dotlocal/claude/CLAUDE.md`
-   if every session needs them, each repository's own into its `AGENTS.md`. The domain's notes
-   repository (step 7) is not loaded by default.
+   if every session needs them. Edit that file in the private layer's source, then apply. A session's
+   file tools are denied the deployed file. Move each repository's own rules into its `AGENTS.md`.
+   The domain's notes repository (step 7) is not loaded by default.
 7. **Move notes** into a notes repository in the standard layout, following the adoption section of
    skill `project-documentation`; declare it `leakPolicy: notes` in the manifest.
 8. **Retire the old tool** once nothing calls it: search shell history, scripts and aliases for its

@@ -633,9 +633,15 @@ class OutOfTheRepository(Case):
         said = " ".join(self.snapshot(self.tmp, "--help").stdout.decode().split())
         for text in ("core.sharedRepository is ignored for the ref's file and folder and for the snapshot's objects",
                      "show <ref>:<path>", "--assume-unchanged", "a link at info/exclude or info/attributes",
-                     "A staged version that differs from the file is not in it", "A GAP IS LEFT"):
+                     "A staged version that differs from the file is not in it", "A GAP IS LEFT",
+                     "as git stores them, before a filter", "`eol`, `working-tree-encoding`, `ident`",
+                     "the right line ends and encoding", "neither command gives it back exactly",
+                     "Two things are not saved", "an edit inside a submodule", "`submodule.recurse` is on"):
             with self.subTest(text=text):
                 self.assertIn(text, said)
+        for text in ("as they were on disk", "One change is lost"):
+            with self.subTest(gone=text):
+                self.assertNotIn(text, said)
 
     def test_the_ref_is_on_the_disk_before_it_counts_as_saved(self):
         repo = self.dirty()

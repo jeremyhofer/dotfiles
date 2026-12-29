@@ -73,8 +73,9 @@ The chezmoi features this setup depends on:
 2. `run_` scripts before and after an apply. The tests and the service reloads hook in there.
 3. `modify_` scripts, which merge into a file an app also writes, like Claude Code's
    `settings.json`.
-4. Externals fetched as pinned archives (oh-my-zsh, the tmux plugin manager). Archives and not git
-   clones, so a failed fetch or a git URL rewrite can't break an apply halfway through.
+4. Externals fetched as archives (oh-my-zsh, the tmux plugin manager, a skill), each pinned to one version
+   and its SHA-256. chezmoi installs from a cache folder, and without a checksum it installs whatever
+   stands there. Archives and not git clones, so a git URL rewrite can't make a fetch need a key.
 5. A second instance with its own source, config and state. That's the private layer (next section).
 
 What it costs: chezmoi copies files into place, so I edit the source and apply. An edit to a
@@ -164,9 +165,9 @@ gabyx/githooks. None of them runs regardless of what a project declares, and mos
 as `core.hooksPath` and inherit the same override problem. Server-side scanning only catches a
 secret once it's already in local history.
 
-The secret scan runs gitleaks twice, first with a floor config that is just gitleaks' default rules,
-then with the repo's own config if it has one. The floor is there because a repo config that defines
-its own rules without `useDefault = true` replaces the defaults entirely. I tested it with an age
+The secret scan runs gitleaks twice, first with a floor config that holds gitleaks' default rules and
+a few of our own, then with the repo's own config if it has one. The floor is there because a repo
+config that defines its own rules without `useDefault = true` replaces the defaults entirely. I tested it with an age
 private key, which passed under such a config and was refused under the floor. The scan takes about
 30 ms on a 40-file change.
 
@@ -231,7 +232,7 @@ file no line claims is refused at commit.
 | landing on `main` | every suite, cached |
 | before each apply | the fast suites, plus the slow ones a working machine can't do without (the apply itself and launching agent sessions). A failure refuses the apply |
 | after each apply | the other slow suites, uncached, in the background. A failure raises an alert |
-| nightly | every suite uncached, plus mutation tests and an audit of each suite's declared inputs |
+| nightly | on the commit last applied there: every suite uncached, plus mutation tests and an audit of each suite's declared inputs |
 
 Until December 1 every suite ran before every apply and again after it. Over two weeks in late
 November the median wait before an apply was 1.4 minutes on my Linux workstation and 1.8 on my home
@@ -259,7 +260,7 @@ services anyway.
 
 What I gave up: a failure in a suite that runs after the apply is found after deploying. A break
 across tools shows up at landing instead of at commit. And a suite that reads a file it didn't
-declare can replay a stale pass until the nightly audit catches it, within a day. I judged that risk
+declare can replay a stale pass. The nightly audit catches that the night after the commit is applied. I judged that risk
 low.
 
 ## 7. mise for runtimes and project environments
@@ -304,9 +305,14 @@ base also keeps the fnm and direnv hooks as a fallback for a machine that hasn't
 
 ## 8. Python over shell for tools
 
-New tools are Python, standard library only or a single-file `uv run --script` with exact pinned
-dependencies. [`tests/test-no-new-shell.py`](../../tests/test-no-new-shell.py) refuses any new shell
-script, and the allowlist of existing ones only shrinks. It's at 103 today, down from 127 at the end
+New tools are Python, standard library only. A test suite may be a single-file `uv run --script`
+with exact pinned dependencies. A deployed tool does not start through `uv`. Its environment would
+come from `uv`'s cache, which a sandboxed session can write. A file planted there would run outside
+the sandbox. Nine tools that did now start with `#!/usr/bin/python3 -I`: the system's Python, named
+by its path, in isolated mode. That does not protect against a caller who controls the tool's
+environment. Where that Python is too old to read TOML, those that need it hand
+over once to the Python 3.15 that mise installed.
+[`tests/test-no-new-shell.py`](../../tests/test-no-new-shell.py) refuses any new shell script, and the allowlist of existing ones only shrinks. It's at 103 today, down from 127 at the end
 of November. Bootstrap steps that run before Python exists and thin wrappers that only exec another
 program stay shell.
 
@@ -329,9 +335,16 @@ a locally built binary paid 55 ms per launch, more than Python's 44, and it need
 build on every machine.
 
 What it costs: an interpreter start per call. Tools have to load on Python 3.9 since a fresh Mac's
-`/usr/bin/python3` is Apple's 3.9, and a test refuses newer syntax. A Python git hook needs
-`python3` on git's PATH, so `hook-launcher` falls back to the machine's Python when mise's won't
-start. The no-new-shell test stopped new scripts, but the old ones weren't ported until the work
+`/usr/bin/python3` is Apple's 3.9, and a test refuses newer syntax. Each installed Python tool
+names that Python, `/usr/bin/python3 -I`, so no `PATH` and no mise file chooses what it runs
+on. A shim on `PATH` reads the repository's mise file, which a session can write. So
+`hook-launcher` looks up no program on `PATH`, and `git-lockfile-lint` takes `node` from known
+folders only.
+The launcher runs a tool that asks `env` for `python3` on the system's Python. It refuses one that
+asks `env` for anything else, one whose interpreter is no full path, and one not named by a full
+path. It stays so that a private layer's hooks go on working, a provisional choice. Hooks still
+start programs by bare names: `sh` in `dot_gitconfig`, `git`, `codespell` and others inside the
+guards, and `python3` in the native `pre-commit`. The no-new-shell test stopped new scripts, but the old ones weren't ported until the work
 Mac's apply ran for 50 minutes.
 
 ## 9. Tools instead of runbooks
@@ -486,8 +499,9 @@ given.
 
 What it costs:
 
-1. Deleting a checkout deletes every worktree nested in it, unpushed work included. Worktrees go
-   through `wt remove`, never `rm`.
+1. Deleting a checkout deletes every worktree nested in it, unpushed work included. Never
+   delete a worktree's directory by hand. A finished worktree stays, because a removal can start a
+   program that the repository names.
 2. The worktree directory has to be in the repo's `.gitignore`, or tools that walk the tree meet a
    second copy of the repo. Nx fails to load its plugins.
 3. `chezmoi data` and `chezmoi execute-template` read `.chezmoidata` in every directory under the

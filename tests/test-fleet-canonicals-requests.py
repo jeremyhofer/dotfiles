@@ -993,6 +993,7 @@ def test_follow_holds_the_stage_lock_from_place_until_the_request_is_queued(flee
 
 def _plant(fleet, kind):
     lock = _stage_lock(fleet)
+    lock.unlink(missing_ok=True)      # the fixture's own `handoff --set` took it
     other = fleet.T / "other-file"
     other.write_text("keep\n")
     if kind == "symlink":
@@ -1222,6 +1223,51 @@ def test_follow_continues_when_place_reports_judgment_for_another_seat(fleet, mo
     r = _follow(fleet, "alpha-canonical", "--as", HUB)
     assert r.status == 0 and "needing judgment" in r.out, \
         "place exiting 1 with this seat placed is a note, not a stop (rc=%s): %s" % (r.status, r.out)
+
+
+def test_follow_hands_place_the_seats_stage_lock(fleet, monkeypatch):
+    # `place` writes a pointer only under the seat's stage lock, which `follow` holds while it runs it.
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    handed = fleet.T / "handed"
+    monkeypatch.setenv("PLACE_ACTION", _placed_by_place(fleet, f)
+                       + " && printf '%%s' \"$FLEET_STAGE_LOCK_FD\" > %s"
+                       " && [ -e \"/dev/fd/${FLEET_STAGE_LOCK_FD#*:}\" ]" % shlex.quote(str(handed)))
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    assert r.status == 0, "rc=%s: %s" % (r.status, r.out)
+    assert re.fullmatch(r"alpha-canonical:[0-9]+", handed.read_text()), \
+        "place is told the seat and the open descriptor: %r" % handed.read_text()
+
+
+def _follow_with_place_line(fleet, monkeypatch, tag, seat, *argv):
+    """follow of alpha-canonical where `place` prints one TAG line about SEAT; (the line, the result)."""
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True, place_rc=1)
+    line = "%-15s %s  (to put it right, run the way out)" % (tag, seat)
+    monkeypatch.setenv("PLACE_ACTION", _placed_by_place(fleet, f) + " && printf '%%s\\n' '%s'" % line)
+    return line, _follow(fleet, "alpha-canonical", "--as", HUB, *argv)
+
+
+@pytest.mark.parametrize("argv", [(), ("--dry-run",)])
+def test_follow_stops_at_an_older_handoff_in_force_for_its_own_seat(fleet, monkeypatch, argv):
+    line, r = _follow_with_place_line(fleet, monkeypatch, "OLDER-IN-FORCE", "alpha-canonical", "--wait", "0.2", *argv)
+    assert r.status != 0 and "Nothing was queued" in r.out, "follow stops (rc=%s): %s" % (r.status, r.out)
+    assert r.out.count(line) == 2, "place's line, with its way out, is repeated in the refusal: %s" % r.out
+    assert not fleet.queued(), "nothing is queued"
+
+
+# A longer name that begins with the seat's is another seat's.
+@pytest.mark.parametrize("seat", ["beta-canonical", "alpha-canonical-extra"])
+@pytest.mark.parametrize("tag", ["OLDER-IN-FORCE", "NOT-REPOINTED", "BY-HAND"])
+def test_follow_goes_on_past_another_seats_pointer_line(fleet, monkeypatch, tag, seat):
+    _answer(fleet, [DONE])
+    _line, r = _follow_with_place_line(fleet, monkeypatch, tag, seat)
+    assert r.status == 0 and len(fleet.queued()) == 1, "the refresh is queued (rc=%s): %s" % (r.status, r.out)
+    assert "(not this seat's)" in r.out and "this seat's own" not in r.out, "the note: %s" % r.out
+
+
+def test_follow_dry_run_goes_on_past_another_seats_older_line(fleet, monkeypatch):
+    _line, r = _follow_with_place_line(fleet, monkeypatch, "OLDER-IN-FORCE", "alpha-canonical-extra", "--dry-run")
+    assert r.status == 0 and "would request" in r.out and not fleet.queued(), "rc=%s: %s" % (r.status, r.out)
 
 
 @pytest.mark.parametrize("outcome", ["refused", "failed"])
@@ -2474,7 +2520,7 @@ LONG_ID = "20261221T000000Z-" + "a" * 150      # 167 characters
 
 
 def test_a_withdrawn_file_with_an_id_over_128_characters_is_recorded_once_in_three_passes(fleet):
-    # 63dd831 matched the whole id but wrote the cut one, so each pass found no line for the file and
+    # An earlier form matched the whole id but wrote the cut one, so each pass found no line for the file and
     # wrote another (3 passes, 3 lines).
     fleet.plant(LONG_ID, "up", "gamma-canonical", "gamma-canonical")
     os.replace(fleet.qp(LONG_ID, "request"), fleet.qp(LONG_ID, "cancelled"))
@@ -6736,11 +6782,11 @@ MUTANTS = [
      "        except FileNotFoundError:\n            pass\n        record_cancel(rid, folder,",
      "test_a_cancel_that_loses_the_claim_race_refuses_and_the_request_runs"),
     ("unrecorded-cancel", "a withdraw killed after its rename is never recorded",
-     "        record_unrecorded_cancels()\n        ctx = Pass(config())", "        ctx = Pass(config())",
+     "withdrawals = record_unrecorded_cancels()", "withdrawals = []",
      "test_a_withdraw_killed_partway_is_recorded_by_the_next_pass[before-its-audit-line]"),
     ("unrecorded-cancel-twice", "the runner writes a second audit line for a cancel already audited",
-     "                if audit_records_cancelled(audit, rid):\n",
-     "                if False:\n",
+     "    if audit_records_cancelled(audit, rid):\n",
+     "    if False:\n",
      "test_a_withdraw_killed_partway_is_recorded_by_the_next_pass[after-its-audit-line]"),
     ("hold-own-request", "a seat's request to stop itself is held for its human's prompt",
      '    if req.get("requester") == req.get("name"):\n        # A seat stopping itself', '    if False:\n        # A seat stopping itself',
@@ -6748,6 +6794,70 @@ MUTANTS = [
     ("hold-age", "a request the hold keeps goes stale at request-max-age",
      "        limit += HUMAN_RECENT_SECONDS\n", "        pass\n",
      "test_a_request_held_for_a_human_prompt_lives_until_the_hold_can_end"),
+    ('bad-check-ends-pass', 'an error in a check leaves its request queued, with no result',
+     '                why = unjudged(f"the check failed',
+     '                raise\n                why = unjudged(f"the check failed',
+     'test-fleet-canonicals-one-bad-request.py::test_an_odd_request_first_and_a_good_one_behind_it'),
+    ('bad-check-passes', 'a check that raises lets the request through',
+     '                why = unjudged(f"the check failed: {error_text(exc)}", path)',
+     '                why = None',
+     'test-fleet-canonicals-one-bad-request.py::test_a_check_that_raises_refuses_its_request[down]'),
+    ('bad-verb-unrecorded', 'a verb that raised has no result',
+     '        except Exception as exc:    # noqa: BLE001 -- recorded below',
+     '        except ZeroDivisionError as exc:    # noqa: BLE001 -- recorded below',
+     'test-fleet-canonicals-one-bad-request.py::test_a_verb_that_raises_is_failed_and_never_run_again'),
+    ('bad-verb-goes-on', 'the pass goes on where the machine cannot run a verb',
+     '        pass_on_shared(stopped)\n',
+     '        pass\n',
+     'test-fleet-canonicals-one-bad-request.py::test_a_verb_that_ran_out_of_room_ends_the_pass'),
+    ('bad-claim-ends-pass', 'a request that cannot be claimed ends the pass',
+     '        ctx.unrecorded.append(f"{path} was left',
+     '        raise\n        ctx.unrecorded.append(f"{path} was left',
+     'test-fleet-canonicals-one-bad-request.py::test_a_request_that_cannot_be_moved_at_all_holds_no_other'),
+    ('served-rename-ends-request', 'a verb that ran is not in the audit where its marker is gone',
+     '            except OSError as exc:      # the verb ran',
+     '            except ZeroDivisionError as exc:      # the verb ran',
+     'test-fleet-canonicals-one-bad-request.py::test_a_verb_that_ran_is_always_in_the_audit[marker-gone]'),
+    ('unwritten-result-lost', 'an outcome whose result cannot be written is not in the audit',
+     '    except Exception as exc:    # noqa: BLE001 -- the audit line below',
+     '    except ZeroDivisionError as exc:    # noqa: BLE001 -- the audit line below',
+     'test-fleet-canonicals-one-bad-request.py::test_a_result_that_cannot_be_written_keeps_the_true_outcome[done]'),
+    ('shared-error-refuses', 'an error in what every request shares refuses each request',
+     '            raise PassFailed(f"{read.__name__}',
+     '            raise ValueError(f"{read.__name__}',
+     'test-fleet-canonicals-one-bad-request.py::test_a_shared_error_ends_the_pass_and_leaves_the_queue[a-list-entry]'),
+    ('cannot-start-refuses', 'a program that cannot be started refuses each request',
+     '    if isinstance(exc, PassFailed):\n        raise exc\n',
+     '',
+     'test-fleet-canonicals-one-bad-request.py::test_a_shared_error_ends_the_pass_and_leaves_the_queue[fleet-decl]'),
+    ('audit-unasked', 'a verb runs where its audit line cannot be written',
+     '            append_audit(None)',
+     '            pass',
+     'test-fleet-canonicals-one-bad-request.py::test_an_audit_that_cannot_be_written_runs_nothing'),
+    ('quiet-pass', 'a pass that could not record a request ends as a good one',
+     '        if ctx.unrecorded:',
+     '        if False:',
+     'test-fleet-canonicals-one-bad-request.py::test_a_result_that_cannot_be_written_keeps_the_true_outcome[done]'),
+    ('unstarted-verb-marked', 'a verb that could not be started holds its seat',
+     '        except CannotStart:     # nothing has begun',
+     '        except ZeroDivisionError:     # nothing has begun',
+     'test-fleet-canonicals-one-bad-request.py::test_a_verb_that_cannot_be_started_stays_queued_and_ends_the_pass'),
+    ('refused-stays-queued', 'a refused request that cannot be moved aside blocks another seat',
+     '            except IsADirectoryError:   # a folder',
+     '            except ZeroDivisionError:   # a folder',
+     'test-fleet-canonicals-one-bad-request.py::test_a_forged_request_that_cannot_be_moved_aside_blocks_no_other_seat'),
+    ('audit-room-unasked', 'a verb runs on a full disk',
+     '                room_for_a_line(lock.fileno())',
+     '                pass',
+     'test-fleet-canonicals-one-bad-request.py::test_no_verb_runs_where_the_audit_has_no_room'),
+    ('early-end-forgets', 'a pass that ends early names no unwritten result',
+     '            if not ctx.unrecorded:\n                raise',
+     '            if True:\n                raise',
+     'test-fleet-canonicals-one-bad-request.py::test_a_pass_that_ends_early_still_names_what_it_could_not_record'),
+    ('bad-withdrawal-ends-pass', 'a withdrawal that cannot be recorded ends the pass',
+     '                except Exception as exc:    # noqa: BLE001 -- one withdrawal',
+     '                except ZeroDivisionError as exc:    # noqa: BLE001 -- one withdrawal',
+     'test-fleet-canonicals-one-bad-request.py::test_a_withdrawal_that_cannot_be_recorded_holds_no_request'),
     ("follow-sigterm", "follow does not withdraw its request on SIGTERM",
      "        for sig in (signal.SIGINT, signal.SIGTERM):\n            saved[sig]",
      "        for sig in (signal.SIGINT,):\n            saved[sig]", "test_contract_follow_interrupted_while_waiting_withdraws_its_request"),
@@ -6928,17 +7038,17 @@ MUTANTS = [
      'test-fleet-canonicals-activity.py::test_a_subagent_whose_newest_line_is_half_written_is_not_finished'),
     ('odd-prompt-passed-over', 'a message that is no object counts as no prompt',
      'content = (e.get("message") or {}).get("content")', 'content = e["message"].get("content") if isinstance(e.get("message"), dict) else None',
-     'test-fleet-canonicals-activity.py::test_a_line_that_may_be_a_prompt_ends_the_pass_and_stops_nothing[a-string-by-the-hub]'),
+     'test-fleet-canonicals-activity.py::test_a_line_that_may_be_a_prompt_refuses_the_stop[a-string-by-the-hub]'),
     ('deep-prompt-passed-over', 'a line too deep to parse counts as no prompt',
      'except ValueError:\n            continue\n        if not isinstance(e, dict) or not typed_prompt_text', 'except (ValueError, RecursionError):\n            continue\n        if not isinstance(e, dict) or not typed_prompt_text',
-     'test-fleet-canonicals-activity.py::test_a_line_that_may_be_a_prompt_ends_the_pass_and_stops_nothing[too-deep-by-the-hub]'),
+     'test-fleet-canonicals-activity.py::test_a_line_that_may_be_a_prompt_refuses_the_stop[too-deep-by-the-hub]'),
     ('presence-catches-all', 'a line that may be a prompt in another seat is passed over',
      'except OSError:     # nothing wider', 'except Exception:     # nothing wider',
      'test-fleet-canonicals-activity.py::test_an_odd_line_in_another_seats_transcript_stops_nothing[message-a-string]'),
-    ('deep-turn-line', 'a line too deep to parse ends the pass in the turn check',
+    ('deep-turn-line', 'a line too deep to parse fails the turn check itself',
      'except RecursionError:\n            return None', 'except ZeroDivisionError:\n            return None',
      'test-fleet-canonicals-activity.py::test_a_reply_too_deep_to_parse_refuses_the_stop'),
-    ('reply-shape', 'a reply whose message is no object ends the pass',
+    ('reply-shape', 'a reply whose message is no object fails the turn check itself',
      'if not isinstance(message, dict):\n                return None', 'if False:\n                return None',
      'test-fleet-canonicals-activity.py::test_an_odd_reply_in_the_seats_transcript_refuses_its_stop_and_ends_no_pass[a-string]'),
     ('deep-start-line', "a line too deep to parse ends the reading of a transcript's start",

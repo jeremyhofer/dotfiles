@@ -26,8 +26,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   `user-active Nm ago`, the age of the last prompt a human typed to it. The seat the human is in ends its line with `present Nm`, the
   presence mark's age in whole minutes (section 2). It exits 0 only when every seat is `OK` or off.
 - `status` prints `handoff UNPLACED` for each staged handoff not yet placed. It prints `handoff SUPERSEDED` for one
-  that a later staged handoff of the same seat will replace. That one is no second handoff to act on: `place` places
-  both, oldest first.
+  that a later staged handoff of the same seat will replace. `place` places both,
+  oldest first. Do what a `handoff BY-HAND` line says.
 - `fleet-canonicals list` prints every seat the fleet record declares, with what it owns and where it runs.
 - From inside a sandbox the line is only as good as the session list Claude Code returns. Where it disagrees with a
   terminal, the terminal is right.
@@ -109,11 +109,11 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 
 ## 3. Follow a seat that is parking
 
-- `fleet-canonicals follow <seat>` reads the seat's handoff for its "What follows this park" line, places the handoff,
+- `fleet-canonicals follow <seat>` reads the "What follows this park" line of the seat's handoff, places it,
   and queues a refresh for (1) or a stop for (2) and (3). A seat has parked when its newest staged handoff has a "What follows this park"
   line that `follow` can read; `status` alone doesn't show it. `follow <seat> --dry-run` checks that and queues nothing.
-  `follow` refuses a seat that has not parked yet, and a seat whose line
-  says the human is working live with it. It also refuses a seat that holds a live presence mark (section 2). Pass `--human-ok` only on
+  `follow` refuses a seat that has not parked, one with an `OLDER-IN-FORCE` line, and one whose line
+  says the human is working live with it. It refuses a live presence mark too (section 2). Pass `--human-ok` only on
   the human's own word: it passes both.
 - `follow` waits for the request's result, up to 900 s by default. A seat still working after 10 minutes gets the
   request refused as stale: follow again once it is idle. If `follow` itself times out, the request stays queued, and the

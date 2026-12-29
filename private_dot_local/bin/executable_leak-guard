@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """leak-guard — keeps a domain's private vocabulary out of the repositories that must not carry it.
 
 Invoked by git as configured hooks, hook.publish-guard-<event> in the base ~/.gitconfig, one per
@@ -35,11 +35,12 @@ meant: grep `-E` (with `-i` for the sensitive gate, `-x` for the allow rule, `-o
 token and its line) is the matcher, called once per gate instead of once per line or file. The only
 regex Python evaluates is the fixed IGNORE list below, which this file owns.
 
-It makes no temporary files (the shell version made several per scanned file), so macOS's
-TMPDIR trailing slash, which once broke a textual path comparison, no longer reaches it.
+It names no temporary file (the shell version made several per scanned file), so macOS's TMPDIR
+trailing slash, which once broke a textual path comparison, no longer reaches it. text_after_all opens
+two that have no name.
 
-Python 3.9, standard library only: a hook meets whatever `python3` is first on git's PATH, and on
-macOS that is /usr/bin/python3. Git runs a hook with the CLIENT'S PATH, so `python3` must be on it.
+Python 3.9, standard library only: it runs on /usr/bin/python3, which on macOS is 3.9, whatever
+`python3` the CLIENT'S PATH (the one git runs a hook with) names.
 
 BEHAVIOR THAT IS DELIBERATELY STRICTER THAN THE SHELL VERSION (each closes a silent pass):
   * a grep that fails (a pattern it cannot compile) refuses with an internal error; it used to find
@@ -53,6 +54,9 @@ BEHAVIOR THAT IS DELIBERATELY STRICTER THAN THE SHELL VERSION (each closes a sil
   * an added line whose text begins with `++` is scanned (the diff parser skipped it as a header),
     and a pushed range's lines are numbered by the real new-file line (the shell counted only
     added lines, so context shifted every number after the first one);
+  * a push or a range whose commits git cannot list or read is refused, and names the git call that
+    failed; it used to count as an empty range. A remote tip this clone lacks (a forced push over
+    another clone's work) is not such a fault: that push is scanned as a new branch's is;
   * a pushed file whose name git quotes (spaces and non-ASCII are fine; quotes, tabs, high bytes)
     is scanned; the shell handed git the quoted spelling, which names no file.
 """
@@ -71,6 +75,24 @@ class Exit(Exception):
     def __init__(self, code):
         Exception.__init__(self, code)
         self.code = code
+
+
+class WalkFailed(Exception):
+    """A git call that lists or reads the commits to scan has failed, so what they add is unknown."""
+
+    def __init__(self, call, code, said):
+        Exception.__init__(self, "git %s exited %d" % (call, code))
+        self.call = call
+        self.code = code
+        self.said = said
+
+    def report(self, what, remedy):
+        """Say which call failed, with git's own words, and what to do. The caller refuses."""
+        err("leak-guard: `git %s` failed (exit %d), so %s could not be read in full; "
+            "refused.\n" % (self.call, self.code, what))
+        for l in lines_of(self.said):
+            err("  git: %s\n" % text(l))
+        err(remedy)
 
 
 class State(object):
@@ -116,12 +138,14 @@ def found(name):
     return hit
 
 
-def run(cmd, data=None, capture=True, quiet=False):
+def run(cmd, data=None, capture=True, quiet=False, keep_err=False, env=None):
     """Run a child. stdin is closed unless `data` is given: a hook's own stdin carries git's ref
     lines, and a child that read it would eat them."""
     import subprocess
     cmd = [found(cmd[0])] + list(cmd[1:])
     kw = {}
+    if env:
+        kw["env"] = dict(os.environ, **env)
     if data is not None:
         kw["input"] = data
     else:
@@ -130,6 +154,8 @@ def run(cmd, data=None, capture=True, quiet=False):
         kw["stdout"] = subprocess.PIPE
     if quiet:
         kw["stderr"] = subprocess.DEVNULL
+    elif keep_err:
+        kw["stderr"] = subprocess.PIPE
     return subprocess.run(cmd, **kw)
 
 
@@ -272,15 +298,23 @@ def unquote_path(rest):
     return name[2:]
 
 
-def parse_patch(data, commits=False):
+def parse_patch(data, commits=False, binaries=None, combined=None):
     """Parse unified diff text into a list of (commit, path, [(new-file line number, content)]),
-    one per file section that holds added lines, in output order. `commit` is the 40/64-hex line
-    `git diff-tree --stdin` prints before a commit's diff, else None.
+    one per file section with lines to show, in output order; a section that only removes has no records.
+    `commit` is the 40/64-hex line `git diff-tree --stdin` prints before a commit's diff, else None.
 
     Only ADDED lines are kept: a change is judged by what it introduces, not by pre-existing
     content it merely touches (as gitleaks and git-secrets scan the staged diff), and the real line
     number shows the hit is in the staged change. The parser's STATE decides what a `+++` line is:
-    in a file header it names the path, inside a hunk it is added text."""
+    in a file header it names the path, inside a hunk it is added text.
+
+    A merge's combined diff (`-c`) has one mark column for each parent, and one more "@" than parents
+    around its hunk header. A line is added there when git marks it new against every parent: a "+" in
+    every column. (Git's combined diff of 64 parents or more marks none.)
+
+    For a file that git calls binary there are no lines. Its (commit, path, new blob id) goes on
+    `binaries`, for text_after_all to judge. Each section of a combined diff puts (its path, records and new
+    blob id) on `combined`, for past_the_nul to mend."""
     import re
     hexid = re.compile(rb"[0-9a-f]{40}([0-9a-f]{24})?")
     plus = re.compile(rb"\+([0-9]+)")
@@ -290,12 +324,31 @@ def parse_patch(data, commits=False):
     header = True
     ln = 0
     recs = None
+    added = b"+"        # the marks of an added line
+    name = blob = None
+    submodule = False
     for line in lines_of(data):
         if commits and hexid.fullmatch(line):
             commit, path, header, recs = line, None, True, None
             continue
-        if line.startswith(b"diff --git "):
-            path, header, recs = None, True, None
+        if line.startswith((b"diff --git ", b"diff --combined ", b"diff --cc ")):
+            path, header, recs, submodule = None, True, None, False
+            name = line.split(b" ", 2)[2]
+            if line.startswith(b"diff --git "):
+                name = name[len(name) // 2 + 1:]        # "a/<path> b/<path>": no renames, so two halves
+            else:
+                name = b'"b/' + name[1:] if name[:1] == b'"' else b"b/" + name
+            continue
+        # A submodule's id names a commit of another repository, and no blob here. The space matters: a
+        # file's own id can end in these digits. A combined diff need not say it (see is_submodule).
+        if header and line.endswith(b" 160000") and line.startswith((b"index ", b"new ")):
+            submodule = True
+        if header and line.startswith(b"index "):
+            blob = text(line.split()[1].rpartition(b"..")[2])
+            continue
+        if header and binaries is not None and line.startswith(b"Binary files "):
+            if not submodule and not is_zero(blob):
+                binaries.append((commit, unquote_path(name), blob))
             continue
         if line.startswith(b"@@"):
             m = plus.search(line)
@@ -303,25 +356,28 @@ def parse_patch(data, commits=False):
                 raise ValueError("hunk header without a new-file line number")
             ln = int(m.group(1))
             header = False
+            added = b"+" * (len(line) - len(line.lstrip(b"@")) - 1)
             # A deleted file's `+++ /dev/null` has no path and no added lines: its hunk is
             # skipped, and a `+` line inside one (which a deletion cannot hold) is a parse failure.
             if path is not None and recs is None:
                 recs = []
                 sections.append((commit, path, recs))
+                if combined is not None and len(added) > 1:
+                    combined.append((path, recs, blob))
             continue
         if header:
             if line.startswith(b"+++ "):
                 path = unquote_path(line[4:])
             continue
-        c = line[:1]
-        if c == b"+":
+        marks = line[:len(added)]
+        if marks == added:
             if recs is None:
                 raise ValueError("added line in a section with no +++ path")
-            recs.append((ln, line[1:]))
+            recs.append((ln, line[len(added):]))
             ln += 1
-        elif c == b" ":
+        elif not marks.strip(b" +"):    # a line of the new file that a parent has, a blank one shown empty too
             ln += 1
-    return [s for s in sections if s[2]]
+    return sections
 
 
 def merge_sections(sections):
@@ -548,16 +604,22 @@ def is_zero(sha):
 def diff_args():
     """Pin everything in `git diff` output that the parser reads, so no user config reshapes it:
     no color or external diff driver, no renames (the shell asked per file with a pathspec, which
-    shows a renamed file as new in full, exactly what --no-renames shows), no inter-hunk merging,
-    and a/ b/ prefixes whatever diff.noprefix says. Context is 0: only added lines are read."""
-    return ["-U0", "--no-color", "--no-ext-diff", "--no-renames", "--inter-hunk-context=0",
-            "--src-prefix=a/", "--dst-prefix=b/"]
+    shows a renamed file as new in full, exactly what --no-renames shows), no inter-hunk merging, a
+    submodule as its commit id alone (its own files are another repository's),
+    and a/ b/ prefixes whatever diff.noprefix says. Context is 0, since only added lines are
+    read; scan_revs asks for 1, and says why."""
+    return ["-U0", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+            "--inter-hunk-context=0", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/"]
 
 
 def pre_commit(g, bs):
-    patch = git_bytes(["diff", "--cached"] + diff_args())
+    try:
+        sections = read_diff(g, ["diff", "--cached"] + diff_args())
+    except WalkFailed as e:
+        e.report("what is staged", put_back(e.said))
+        raise Exit(1)
     blobs = []
-    for _c, path, recs in merge_sections(parse_patch(patch)):
+    for _c, path, recs in merge_sections(sections):
         if g.ignore.search(path):
             continue
         blobs.append(Blob("staged " + text(path), path, recs))
@@ -626,65 +688,400 @@ def push_destination_public(g, remote, dest_url):
         return True
 
 
+# What a push sends is the objects as they are, so they are read with no `git replace` and no grafts file,
+# either of which can put another commit in a commit's place, or take its parents away. The path can hold
+# no file: one that git can open, even empty, makes it print a hint about grafts.
+AS_SENT = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull + "/none"}
+EMPTY_TREE = {40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+              64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}
+
+
+def by_content(sha):
+    """The environment in which git reads no `binary` or `-diff` attribute from a repository whose ids are
+    like `sha`: it takes `.gitattributes` from the empty tree. So it shows a marked text file's changed
+    lines. Where another attribute or setting still hides them, text_after_all reads the file whole."""
+    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    return {"GIT_ATTR_SOURCE": EMPTY_TREE[len(sha)], "GIT_CONFIG_COUNT": str(n + 1),
+            "GIT_CONFIG_KEY_%d" % n: "core.attributesFile", "GIT_CONFIG_VALUE_%d" % n: os.devnull}
+
+
+def walk(args, data, env=None):
+    """The output of one git call that the scan of a commit range rests on. A failure is raised, never
+    read as "nothing in range": an empty answer from a failed call would pass everything unread."""
+    p = run(["git"] + args, data=data, keep_err=True, env=dict(AS_SENT, **(env or {})))
+    if p.returncode != 0:
+        raise WalkFailed(args[0], p.returncode, p.stderr)
+    return p.stdout
+
+
+def text_after_all(binaries):
+    """The sections, as parse_patch gives them, of the files in `binaries` that are text by their new
+    content: no NUL among the first 8000 bytes, which is git's own test. Git calls a file binary for other
+    reasons too: its older version was, an attribute or a setting says so, or it is large. Every line of
+    such a file is read, since git does not say which are new. A real binary file is passed over."""
+    import subprocess
+    import tempfile
+    sections = []
+    if not binaries:
+        return sections
+    call = ["cat-file", "--batch"]
+    with tempfile.TemporaryFile() as ids, tempfile.TemporaryFile() as said:
+        ids.write("".join(blob + "\n" for (_c, _p, blob) in binaries).encode())
+        ids.seek(0)
+        with subprocess.Popen([found("git")] + call, stdin=ids, stdout=subprocess.PIPE, stderr=said,
+                              env=dict(os.environ, **AS_SENT)) as p:
+            for commit, path, _blob in binaries:
+                head = p.stdout.readline().split()
+                if len(head) != 3:
+                    break       # missing, or git has ended
+                size = int(head[2])
+                body = p.stdout.read(min(size, 8000))
+                rest = size - len(body)
+                if b"\0" in body:
+                    while rest > 0:     # past it, a piece at a time: a real binary file can be large
+                        piece = p.stdout.read(min(rest, 1 << 20))
+                        if not piece:
+                            break
+                        rest -= len(piece)
+                else:
+                    body += p.stdout.read(rest)
+                    rest = size - len(body)
+                    sections.append((commit, path, [(n + 1, l) for n, l in enumerate(lines_of(body))]))
+                if rest or p.stdout.read(1) != b"\n":
+                    head = []
+                    break
+        if p.returncode != 0 or len(head) != 3:
+            said.seek(0)
+            raise WalkFailed(call[0], p.returncode, said.read() or b" ".join(head))
+    return sections
+
+
+def past_the_nul(combined):
+    """Give each record in `combined` its whole line. Git's combined diff cuts a line at its first NUL and
+    says nothing of it, so the lines are taken, by number, from the merged file itself. A line there that
+    does not begin as git printed it means a wrong number: that is raised, and the push refused."""
+    wanted = [(recs, blob) for recs, blob in combined if recs]
+    for start in range(0, len(wanted), 32):     # a few files at a time: a long history has many merges
+        part = wanted[start:start + 32]
+        out = walk(["cat-file", "--batch"], "".join(blob + "\n" for _r, blob in part).encode())
+        at = 0
+        for recs, _blob in part:
+            head, _sep, _rest = out[at:at + 200].partition(b"\n")
+            begin = at = at + len(head) + 1
+            if head.endswith(b" missing"):      # a submodule's commit: git has read each file, to show it
+                continue
+            if len(head.split()) != 3:
+                raise WalkFailed("cat-file", 0, head)
+            at += int(head.split()[2]) + 1
+            body = out[begin:at - 1]
+            if head.split()[1] == b"blob" and b"\0" in body:
+                lines = lines_of(body)
+                for n, (ln, cut) in enumerate(recs):
+                    whole = lines[ln - 1] if ln <= len(lines) else b""
+                    if whole.partition(b"\0")[0].rstrip(b"\r") != cut.rstrip(b"\r"):    # git keeps a last CR
+                        raise ValueError("line %d of a merged file is not the line git showed" % ln)
+                    recs[n] = (ln, whole)
+
+
+def is_submodule(commit, path):
+    """Whether `path` is a submodule in `commit`."""
+    out = walk(["ls-tree", "--full-tree", text(commit), "--", os.fsdecode(path)], None,
+               {"GIT_LITERAL_PATHSPECS": "1"})
+    return out.startswith(b"160000 ")
+
+
+def read_diff(g, args, data=None, merges=()):
+    """The sections, as parse_patch gives them, of what the git diff call `args` prints. `data` is the list
+    of commits for its stdin, and `merges` holds those that are merges.
+
+    A file that git shows as text is read as shown, one with a NUL that a `diff` attribute marks too. Of
+    one that git calls binary, the lines are asked for again with no attribute (by_content). Where git
+    still doesn't show them, or can't, for one because the older version is missing, text_after_all reads
+    the new file whole."""
+    commits = data is not None
+
+    def ask(wanted, env=None):
+        binaries, combined = [], []
+        out = walk(args, b"".join(c + b"\n" for c in wanted) if commits else None, env)
+        sections = parse_patch(out, commits=commits, binaries=binaries, combined=combined)
+        past_the_nul([(recs, blob) for path, recs, blob in combined if not g.ignore.search(path)])
+        return sections, [b for b in binaries if not g.ignore.search(b[1])
+                          and not (b[0] in merges and is_submodule(b[0], b[1]))]
+
+    sections, binaries = ask(data)
+    if not binaries:
+        return sections
+    # A path can be both, against two parents or in a change of type: then all of it is read again.
+    shown = {(c, p) for c, p, _recs in sections} - {(c, p) for c, p, _blob in binaries}
+    try:
+        more, left = ask(list(dict.fromkeys(b[0] for b in binaries)), by_content(binaries[0][2]))
+        more = [s for s in more if (s[0], s[1]) not in shown]
+        left = [b for b in left if (b[0], b[1]) not in shown]
+    except WalkFailed:
+        more, left = [], binaries
+    return sections + more + text_after_all(left)
+
+
+def put_back(said):
+    """What to do when git can't read what is staged and says so in `said`: write again the content of each
+    staged file whose object it names. `git add` does nothing for a file that didn't change since."""
+    names = []
+    for entry in walk(["ls-files", "-s", "-z", "--full-name", "--", ":/"], None).split(b"\0"):
+        head, _sep, path = entry.partition(b"\t")
+        if head and head.split()[1] in said:
+            names.append(path)
+    if not names:
+        return "  `git fsck` names what this clone lacks. A fresh clone of the same remote may hold it.\n"
+    return ("  This clone lacks the staged content of a file. Write it again from the file as it is now, and "
+            "commit:\n" + "".join("    git -C %s hash-object -w -- %s && git -C %s add -- %s\n"
+                                  % (("\"$(git rev-parse --show-toplevel)\"", quoted(os.fsdecode(n))) * 2)
+                                  for n in names))
+
+
+def tag_words(raw):
+    """What a tag object says, as lines to scan: its own name and its message. The line that says who
+    tagged is not judged, as a commit's author is not."""
+    head, _sep, message = raw.partition(b"\n\n")
+    names = [l[len(b"tag "):] for l in lines_of(head) if l.startswith(b"tag ")]
+    return [(n, l) for n, l in enumerate(names + lines_of(message))]
+
+
+def merged_tags(commits):
+    """The words of each signed tag that the merge `commits` hold: git copies the whole tag into the merge
+    commit (its `mergetag` header), and `git log` does not show it."""
+    recs = []
+    out = walk(["cat-file", "--batch"], b"".join(c + b"\n" for c in commits)) if commits else b""
+    at = 0
+    while at < len(out):
+        head, _sep, _rest = out[at:at + 200].partition(b"\n")
+        if len(head.split()) != 3:
+            raise WalkFailed("cat-file", 0, head)
+        start = at + len(head) + 1
+        at = start + int(head.split()[2]) + 1
+        tag = None
+        for line in lines_of(out[start:at].partition(b"\n\n")[0]) + [b""]:
+            if line.startswith(b" "):
+                if tag is not None:
+                    tag.append(line[1:])
+                continue
+            if tag is not None:
+                recs += tag_words(b"\n".join(tag))
+            tag = [line[len(b"mergetag "):]] if line.startswith(b"mergetag ") else None
+    return recs
+
+
+def shown_address(where):
+    """A remote or an address as a message may show it, with no credential in it, and whether that text
+    can still be used in a command. In doubt about where a credential ends, none of it is shown."""
+    import re
+    m = re.match(r"([A-Za-z][A-Za-z0-9+.-]*)://([^/]*)(.*)$", where, re.S)
+    if m is None:
+        # A path, a remote's name, `user@host:path`; or a form that can hold a password: a helper's
+        # (`gcrypt::https://...`), or a colon somewhere before an "@".
+        if "::" in where or ":" in where.rpartition("@")[0]:
+            return "<the push address>", False
+        return where, True
+    scheme, host, rest = m.groups()
+    if "@" in rest or "?" in where or "#" in where:
+        return "<the push address>", False
+    user, at, host = host.rpartition("@")
+    keep = ""
+    if at and "ssh" in scheme.lower():
+        keep = user.split(":", 1)[0] + "@"      # an SSH login name, which the address needs
+    return "%s://%s%s%s" % (scheme, keep, host, rest), keep == user + at
+
+
+def quoted(word):
+    import shlex
+    return shlex.quote(word)
+
+
+def fetch_address(where):
+    """The address git asks when it is told to read from `where`, a remote's name or an address."""
+    out = lines_of(git_bytes(["ls-remote", "--get-url", "--", where], quiet=True, check=False))
+    return text(out[0]) if out else ""
+
+
+def swapping_setting(address):
+    """The setting that makes git ask another place than `address`, as git picks it (the longest
+    `insteadOf` value that the address starts with, the first one of equals), and where it is set, for
+    a message: no value and no credential is in it. "" when there is none."""
+    best, base, origin = "", "", ""
+    out = git_bytes(["config", "-z", "--show-origin", "--get-regexp", r"^url\..*\.insteadof$"],
+                    quiet=True, check=False).split(b"\0")
+    for place, entry in zip(out[0::2], out[1::2]):
+        key, _sep, value = text(entry).partition("\n")
+        if value and address.startswith(value) and len(value) > len(best):
+            best, base, origin = value, key[len("url."):-len(".insteadof")], text(place)
+    if not best:
+        return ""
+    shown = shown_address(base)[0]
+    return " (`url.%s.insteadOf`, set in %s)" % ("<hidden>" if shown.startswith("<") else shown, origin)
+
+
 def scan_revs(g, revs, bs, msg_label, verb="pushed", merges=False):
     """Scan every commit a revision set names: each commit's whole diff (diff-tree per commit, so a
     later commit that removes a line does not hide it) and each commit's message. `revs` is a list
-    of rev-list arguments, one per line. `verb` begins each hit's label. With `merges`, a merge
-    commit's diff against each parent is read too (`-m`), so a change made in the merge itself is
-    seen. Returns True when anything was found."""
+    of rev-list arguments, one per line. `verb` begins each hit's label. Of a merge commit
+    the lines new against every parent are read; with `merges`, its diff against each parent (`-m`).
+    Returns True when anything was found. Raises WalkFailed when git cannot list or read them."""
     hit = False
     revs_in = ("\n".join(revs) + "\n").encode("utf-8", "surrogateescape")
-    # Failures of the walk itself stay quiet and read as "nothing in range", as before: a
-    # remote sha this clone lacks is ordinary on a non-fast-forward push.
-    listing = lines_of(git_bytes(["rev-list", "--stdin", "--format=%h"], data=revs_in,
-                                 quiet=True, check=False))
+    # A failure of any of the three git calls here is raised (walk). The one that is ordinary, a
+    # remote tip this clone lacks on a forced push, fails this first call, before anything is
+    # reported, and pre_push then scans that push as a new branch.
+    listing = lines_of(walk(["rev-list", "--stdin", "--format=%h %p"], revs_in))
     commits = []    # (full sha bytes, short bytes) in rev-list order
+    merged = []     # the ids of the merges among them
     i = 0
     while i + 1 < len(listing):
         if listing[i].startswith(b"commit "):
-            commits.append((listing[i][7:], listing[i + 1]))
+            short, *parents = listing[i + 1].split()
+            commits.append((listing[i][7:], short))
+            if len(parents) > 1:
+                merged.append(listing[i][7:])
             i += 2
         else:
             i += 1
     # Content of changed blobs across every commit in the range (skipping ignored paths).
     # Walk via rev-list + diff-tree --root, which handles both the new-ref and update cases:
     # `git diff <zero-sha> <sha>` is no object, so a new-branch push would silently yield
-    # nothing. Without `merges` a merge commit shows no diff here (no -m/-c), as before, so a
-    # change made in the merge itself is not seen. With it (range mode), -m prints the merge's
-    # id before its diff against each parent, a form parse_patch already reads; the side that
-    # is already on the base is read again, which costs time.
+    # nothing. A merge commit's diff is the combined one (-c): the lines new against every parent, so what
+    # it merges is not read again and what the merge itself adds is. With `merges` (range mode), -m
+    # prints the merge's id before its diff against each parent, a form parse_patch reads too; the
+    # side that is already on the base is read again, which costs time. -U1, not -U0: with no context, a
+    # combined diff leaves out an unchanged line that removed lines hang on, though its hunk's numbers count
+    # it, so each number after it is too low.
     for start in range(0, len(commits), PUSH_BATCH):
         chunk = commits[start:start + PUSH_BATCH]
-        out = git_bytes(["diff-tree", "--stdin", "-r", "--root", "-p"] + (["-m"] if merges else [])
-                        + diff_args(),
-                        data=b"\n".join(c for (c, _s) in chunk) + b"\n",
-                        quiet=True, check=False)
         short = dict(chunk)
         blobs = []
-        for commit, path, recs in merge_sections(parse_patch(out, commits=True)):
+        sections = read_diff(g, ["diff-tree", "--stdin", "-r", "--root", "-p", "-m" if merges else "-c"]
+                             + diff_args() + ["-U1"], [c for (c, _s) in chunk],
+                             () if merges else merged)      # with -m git always says what is a submodule
+        for commit, path, recs in merge_sections(sections):
             if g.ignore.search(path):
                 continue
             label = "%s %s @%s" % (verb, text(path), text(short.get(commit, commit)))
             blobs.append(Blob(label, path, recs))
         if g.scan(blobs, bs):
             hit = True
+    # This call is also the check that every commit could be read: with a commit-graph, rev-list lists a
+    # commit that is missing, and diff-tree passes over it with no output and no failure.
     # Commit messages in the range (line-numbered within the concatenated log).
-    log = git_bytes(["log", "--format=%H %s%n%b", "--stdin"], data=revs_in, quiet=True,
-                    check=False)
+    log = walk(["log", "--format=%H %s%n%b", "--stdin"], revs_in)
     recs = [(n + 1, l) for n, l in enumerate(lines_of(log))]
-    if g.scan([Blob(msg_label, None, recs)], bs):
+    if g.scan([Blob(msg_label, None, recs), Blob(msg_label + ", a merged tag", None, merged_tags(merged))],
+              bs):
         hit = True
     return hit
+
+
+def scan_object(g, sha, ref, bs):
+    """Scan what a pushed ref names besides commits: the message of an annotated tag, of each tag it
+    points at in turn, and a file or a folder that stands at the end in a commit's place. Returns
+    (found, the commit or "")."""
+    hit = False
+    while True:
+        kind = text(walk(["cat-file", "-t", sha], None)).strip()
+        if kind != "tag":
+            break
+        raw = walk(["cat-file", "tag", sha], None)
+        if g.scan([Blob("pushed tag message (%s)" % ref, None, tag_words(raw))], bs):
+            hit = True
+        sha = text(lines_of(raw)[0].split()[1])
+    if kind == "commit":
+        return hit, sha
+    label = "pushed %s (%s)" % ("file" if kind == "blob" else "folder", ref)
+    if kind == "blob":
+        blobs = [Blob(label, None, recs) for _c, _p, recs in text_after_all([(None, None, sha)])]
+    else:
+        sections = read_diff(g, ["diff-tree", "-r", "-p"] + diff_args() + [EMPTY_TREE[len(sha)], sha])
+        blobs = [Blob("%s %s" % (label, text(path)), path, recs)
+                 for _commit, path, recs in merge_sections(sections)
+                 if not g.ignore.search(path)]
+    return g.scan(blobs, bs) or hit, ""
+
+
+class Destination(object):
+    """The place one push goes to: what it holds already, and how a message names it."""
+
+    def __init__(self, remote, dest_url):
+        self.address = dest_url or remote
+        # What to ask: the remote's name where git reads from the address it pushes to, which keeps that
+        # remote's own settings; else the address. "" when git would swap that for another one too.
+        self.ask = ""
+        for where in (remote, self.address):
+            if where and fetch_address(where) == self.address:
+                self.ask = where
+                break
+        self.shown, self.whole = shown_address(self.ask or self.address)
+        self.usable = not self.shown.startswith("<")
+
+    def new_commits(self, lsha):
+        """The rev-list arguments for the commits of `lsha` that the destination is not known to hold: the
+        tip MINUS every commit it ALREADY holds (a "^<sha>" line per ref there that we can resolve
+        locally). Without this bound a new-branch push re-walks ALL shared history the remote already
+        has (e.g. the whole default branch) and re-flags content THIS push never introduced.
+        Fail-closed: when the destination cannot be asked, nothing is left out and we scan the full
+        history (over-scan, never under). It is never asked through an address that git swaps for
+        another (`url.<base>.insteadOf`): what a mirror holds says nothing of what the destination does.
+        This clone's own remote-tracking refs are not used: they can still name history that was taken
+        off the remote, to remove a leak for one."""
+        revs = [lsha]
+        if not self.ask:
+            return revs
+        ls = git_bytes(["ls-remote", "--", self.ask], quiet=True, check=False)
+        shas = sorted(set(l.split(None, 1)[0] for l in lines_of(ls) if l.split()))
+        if shas:
+            # One cat-file for all of them, not one per sha: a sha this clone lacks (another
+            # machine pushed it) is "missing" and skipped, never an error.
+            chk = git_bytes(["cat-file", "--batch-check"], data=b"\n".join(shas) + b"\n",
+                            quiet=True, check=False)
+            for l in lines_of(chk):
+                parts = l.split()
+                if len(parts) >= 2 and parts[1] != b"missing":
+                    revs.append("^" + text(parts[0]))
+        return revs
+
+    def old_word_steps(self, rref, unread_tip):
+        """After a hit in a scan that new_commits bounded: what to do when the word is there already."""
+        if not self.ask:
+            err("leak-guard: a Git setting%s swaps the push address for another one, so the destination "
+                "was not asked what it holds, and the whole history was scanned. If a hit above is there "
+                "already: take that line out, push again, and put it back.\n"
+                % swapping_setting(self.address))
+        if unread_tip:
+            err("leak-guard: this clone could not read the commit that the remote has at %s, so every "
+                "commit the remote is not known to hold was scanned. If a hit above is already there, run "
+                "`git fetch %s%s %s` and push again: then only what the push adds is scanned.%s\n"
+                % (rref, "-- " if self.shown.startswith("-") else "",
+                   quoted(self.shown) if self.usable else self.shown, quoted(rref),
+                   "" if self.whole else " The address is shown without its user name and password: "
+                   "add them where the fetch needs them."))
+
+
+def borrow_steps(command):
+    """What to do when this clone lacks an object, or has a damaged one: git reads the good one from a
+    fresh clone for the length of one command, under the same hooks. Nothing in this clone changes."""
+    return ("  This clone lacks an object, or has a damaged one; `git fsck` names it. Leave this clone as "
+            "it is, and make a fresh, full clone of the same remote in a new folder. Then, here, run:\n"
+            "    GIT_ALTERNATE_OBJECT_DIRECTORIES=<new folder>/.git/objects %s\n"
+            "  Git then reads that object from the fresh clone. If this is refused in the same way, the "
+            "remote does not have it either: copy it from another clone or a backup, or make that commit "
+            "again. Afterwards, work in the fresh clone.\n" % command)
 
 
 def pre_push(g, remote, dest_url, stdin_data):
     bs = 1 if push_destination_public(g, remote, dest_url) else 0
     hit = False
     refused = False
+    unread = False
+    dest = None      # made at the first ref that needs it: an ordinary update asks nothing
     for rline in lines_of(stdin_data):
         f = text(rline).split(None, 3)
         f += [""] * (4 - len(f))
-        lref, lsha, _rref, rsha = f
+        lref, lsha, rref, rsha = f
         if is_zero(lsha):
             continue    # a deletion pushes no content
         msg_label = "pushed message (%s)" % lref
@@ -693,37 +1090,53 @@ def pre_push(g, remote, dest_url, stdin_data):
         # Build the revision set as one arg per LINE (fed to rev-list/log via --stdin), so bounding
         # never depends on a shell splitting a big string:
         #  - update: the single "<old>..<new>" range;
-        #  - new branch (remote sha all-zero): the tip MINUS every commit the remote ALREADY holds
-        #    (a "^<sha>" line per remote ref we can resolve locally). Without this bound a
-        #    new-branch push re-walks ALL shared history the remote already has (e.g. the whole
-        #    default branch) and re-flags content THIS push never introduced. Fail-closed: if the
-        #    remote is unreachable the exclude set is empty and we scan the full history
-        #    (over-scan, never under).
-        if is_zero(rsha):
-            revs = [lsha]
-            ls = git_bytes(["ls-remote", remote], quiet=True, check=False)
-            shas = sorted(set(l.split(None, 1)[0] for l in lines_of(ls) if l.split()))
-            if shas:
-                # One cat-file for all of them, not one per sha: a sha this clone lacks (another
-                # machine pushed it) is "missing" and skipped, never an error.
-                chk = git_bytes(["cat-file", "--batch-check"], data=b"\n".join(shas) + b"\n",
-                                quiet=True, check=False)
-                for l in lines_of(chk):
-                    parts = l.split()
-                    if len(parts) >= 2 and parts[1] != b"missing":
-                        revs.append("^" + text(parts[0]))
-        else:
-            revs = ["%s..%s" % (rsha, lsha)]
-        if scan_revs(g, revs, bs, msg_label):
+        #  - new branch (remote sha all-zero): Destination.new_commits;
+        #  - update whose old tip this clone lacks: git cannot walk that range, so new_commits too.
+        #    Tried only once the walk has failed, so an ordinary push does not ask the remote. A walk
+        #    that failed for another reason fails again there, and is refused.
+        try:
+            unread_tip = False
+            found_one, tip = scan_object(g, lsha, lref, bs)
+            if found_one:
+                hit = True
+            if not tip:
+                continue        # no commit is pushed
+            if not is_zero(rsha):
+                try:
+                    found_one = scan_revs(g, ["%s..%s" % (rsha, lsha)], bs, msg_label)
+                except WalkFailed as e:
+                    if e.call != "rev-list":
+                        raise
+                    unread_tip = True
+            if is_zero(rsha) or unread_tip:
+                dest = dest or Destination(remote, dest_url)
+                found_one = scan_revs(g, dest.new_commits(lsha), bs, msg_label)
+                if found_one:
+                    dest.old_word_steps(rref, unread_tip)
+        except WalkFailed as e:
+            # The other refs are still read, so that one report names everything there is to mend.
+            e.report("the push of %s" % lref, borrow_steps("<your git push command>"))
+            unread = True
+            continue
+        if found_one:
             hit = True
+    if unread and not (hit or refused):
+        raise Exit(1)       # the reason is printed, and main()'s closing line is about tokens
     return hit or refused
 
 
 def range_scan(g, base, head, bs):
-    """`range <base> <head>`: scan every commit in base..head, as a push of that range would."""
+    """`range <base> <head>`: scan every commit in base..head, as a push of that range would, and
+    a merge commit's diff against each parent, where a push reads what is new against all of them."""
     refused = g.refuse_missing_patterns("range message", bs)
-    hit = scan_revs(g, ["%s..%s" % (base, head)], bs, "range message", verb="range",
-                    merges=True)
+    try:
+        hit = scan_revs(g, ["%s..%s" % (base, head)], bs, "range message", verb="range",
+                        merges=True)
+    except WalkFailed as e:
+        e.report("the range %s..%s" % (base, head),
+                 "  Give a base and a head that this clone holds. If it holds both:\n"
+                 + borrow_steps("leak-guard range %s %s" % (quoted(base), quoted(head))))
+        raise Exit(1)
     return hit or refused
 
 

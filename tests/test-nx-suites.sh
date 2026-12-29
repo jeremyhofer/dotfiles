@@ -46,6 +46,8 @@ bad() { fail=$((fail + 1)); printf '  FAIL  %s\n        %s\n' "$1" "$2"; }
 
 # No daemon, so no process outlives this run, and plugins in process, so Nx opens no socket.
 NX_DAEMON=false; NX_ISOLATE_PLUGINS=false; export NX_DAEMON NX_ISOLATE_PLUGINS
+# Nx loads its compiled file from the checkout, and leaves no copy of it in /tmp/.nx.
+NX_SKIP_NATIVE_FILE_CACHE=true; export NX_SKIP_NATIVE_FILE_CACHE
 # The outer run's cache switches are not this suite's: run under `nx --skip-nx-cache` (the nightly
 # run), Nx hands every task NX_SKIP_NX_CACHE=true, and the inner runs below then wrote no cache entry,
 # so the mise-input check counted none. Its runs use their own cache directory, so nothing reaches
@@ -53,16 +55,19 @@ NX_DAEMON=false; NX_ISOLATE_PLUGINS=false; export NX_DAEMON NX_ISOLATE_PLUGINS
 unset NX_SKIP_NX_CACHE NX_DISABLE_NX_CACHE
 
 # nxin <dir> <args>: run nx in a workspace; nxq <args>: in this checkout. Both send stdout to $tmp/out, stderr to $tmp/err, return its status.
-# The "native module to cache" warning is the sandbox's read-only cache, not a finding.
 nxin() { d=$1; shift; (cd "$d" && "$root/node_modules/.bin/nx" "$@") > "$tmp/out" 2> "$tmp/err"; }
 nxq() { nxin "$root" "$@"; }
-errs() { grep -v '^Warning: Failed to copy native module' "$tmp/err" | head -8; }
+errs() { head -8 "$tmp/err"; }
 # names: the JSON array of project names on stdin, one per line, sorted.
 names() { tr -d '[]" ' | tr ',' '\n' | sed '/^$/d' | sort; }
 proj() { printf 'suite-%s\n' "$(basename "$1" | sed 's|^test-||; s|\.sh$||; s|\.py$||')"; }
 
 want=$(ls "$here"/test-*.sh "$here"/test-*.py | sed 's|.*/test-||; s|\.sh$||; s|\.py$||; s|^|suite-|' | sort)
 nwant=$(printf '%s\n' "$want" | wc -l | tr -d ' ')
+
+# Run by its file, this suite gets no environment from tests/small_env.py, and its Nx needs this too.
+if [ "$(sh -c 'printf %s "${NX_SKIP_NATIVE_FILE_CACHE-}"')" = true ]; then ok "this suite's Nx keeps no copy of its compiled file"
+else bad "this suite's Nx keeps no copy of its compiled file" "NX_SKIP_NATIVE_FILE_CACHE is not true for its child processes"; fi
 
 echo "== the graph"
 nxq graph --file="$tmp/graph.json" || { bad "nx graph" "$(errs)"; echo "FAILED: the graph could not be read"; exit 1; }
@@ -139,9 +144,10 @@ for i in sh bash "zsh -f" "uv run --script"; do
   grep -qF " $i tests/" "$tmp/targets" && ok "an interpreter in use: $i" || bad "no target runs under $i" "the check above may be running on nothing"
 done
 
-# Every suite is cached but the three no input can describe at all (tools/nx/suites.js, UNCACHED):
-# test-mise-installed.py and test-mise-strict.py check this machine's mise and files under $HOME, and
-# test-cache-deny-rename.py measures what its kernel and bwrap do.
+# Every suite is cached but the five no input can describe at all (tools/nx/suites.js, UNCACHED):
+# test-mise-installed.py and test-mise-strict.py check this machine's mise and files under $HOME,
+# test-cache-deny-rename.py measures what its kernel and bwrap do, test-fleet-repo-contain.py what
+# bwrap or sandbox-exec lets git write, and test-named-commits.py judges by the history of HEAD.
 # A suite that asks for a variable also hashes it, so a pass recorded without it, a skip among its
 # tests perhaps, never replays where it is set.
 nenv=0
@@ -158,9 +164,21 @@ for s in suite-mise-installed suite-mise-strict; do
 done
 [ "$(field suite-cache-deny-rename 3)" = false ] && ok "suite-cache-deny-rename runs every time (cache false)" \
   || bad "suite-cache-deny-rename is cached" "a recorded skip or an older kernel's result would stand in for a run"
+[ "$(field suite-fleet-repo-contain 3)" = false ] && ok "suite-fleet-repo-contain runs every time (cache false)" \
+  || bad "suite-fleet-repo-contain is cached" "a recorded skip or an older bwrap's result would stand in for a run"
+[ "$(field suite-named-commits 3)" = false ] && ok "suite-named-commits runs every time (cache false)" \
+  || bad "suite-named-commits is cached" "a pass on another history would stand in for a run"
+# `apply-suites.py recheck` runs the suites tagged as judging by history, at a landing whose pass was
+# made on another commit of the same tree. The tag comes from the suite's UNCACHED entry.
+history=$(node -e '
+  const nodes = require(process.argv[1]).graph.nodes;
+  console.log(Object.entries(nodes).filter(([, p]) => (p.data.tags || []).includes("judges:history"))
+    .map(([name]) => name).sort().join(" "));' "$tmp/graph.json")
+[ "$history" = suite-named-commits ] && ok "suite-named-commits alone is tagged judges:history" \
+  || bad "suites tagged judges:history" "'$history'"
 ncached=$(awk -F '\t' '$3 == "true"' "$tmp/targets" | wc -l | tr -d ' ')
-[ "$ncached" = $((nwant - 3)) ] && ok "every other suite target is cached ($ncached)" \
-  || bad "cached suite targets" "$ncached of $((nwant - 3))"
+[ "$ncached" = $((nwant - 5)) ] && ok "every other suite target is cached ($ncached)" \
+  || bad "cached suite targets" "$ncached of $((nwant - 5))"
 niso=$(grep -cF '"GIT_CONFIG_NOSYSTEM":"1","TEST_GIT_ISOLATED":"1","PYTEST_ADDOPTS":"-p no:cacheprovider","FORCE_COLOR":"0","NO_COLOR":"1","PY_COLORS":"0","FLEET_SLOT_STATE":"/nonexistent/fleet-slot-for-suites"' "$tmp/targets")
 [ "$niso" = "$nwant" ] && ok "all $nwant suite targets get the isolating environment" || bad "suite targets with the isolating environment" "$niso of $nwant"
 

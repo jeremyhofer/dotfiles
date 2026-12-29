@@ -34,7 +34,11 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
      `[liveDataPaths-overlap]`, on macOS without regard to case too.
    - Every repository and data folder the record gives to another seat is refused, to commands and to the file tools.
    - The repository that holds the seat's own launch directory is never refused. A coordinating seat may start there.
-   - `.git/hooks` and `.git/config` of each repository it writes are refused, so it can't plant a hook.
+   - `.git/hooks` and `.git/config` of each repository it writes are refused, so it can't plant a hook. So are
+     those of another seat's repository that it starts in.
+   - The file tools are refused `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` of each
+     repository it writes or starts in, also where the file doesn't exist yet. Such a file starts programs
+     outside the sandbox. A person changes it from a terminal, or the private layer's apply writes it.
    - A folder on a network mount is refused to the file tools only. Commands have no grant to write it, and
      a sandbox list that names it would make every command wait for the server.
    - A folder that doesn't exist on this machine is skipped. A seat whose own folder lies inside a refused one is
@@ -78,7 +82,7 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
 
 | The lines say | Key |
 | --- | --- |
-| its role | `canonicalRole`: `director`, `program-manager`, `project`, `builder` or `independent` |
+| its role | `canonicalRole`: `director`, `program-manager`, `project`, `builder`, `assistant` or `independent` |
 | its program manager | `canonicalManager`: another declared seat |
 | the repositories it may write | `canonicalWrites`: project names of the record, one seat each |
 | the data folders it looks after | `canonicalData`: directories, one seat each, none of them a live-data path or inside one |
@@ -90,6 +94,12 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
 duties file, if it declares one. Once any seat of the record has a role,
 every seat needs one, and a launch of a seat without one is refused. The director's line 5 names the repository
 that holds its launch directory, with the text of `canonicalOwnFiles`. Its approvals come from its duties file.
+An `assistant` seat is one whose owner drives its project. Its lines say that Jeremy makes the creative work. The
+seat builds the tooling and does the other work. It builds creative work only where he tells it to. Jeremy
+alone orders its work. The director may set its standards, and may refresh, start or stop it, but never orders what
+it builds. It needs `canonicalWrites`, may have `canonicalData`, and has no `canonicalManager`: a launch with one is
+refused, and `fleet-decl --check` reports `[canonicalManager-role]`. Its lines are its own text, as the director's are,
+so the shared lines 5 to 7 are not added. The record still needs one director, which line 5 names.
 `fleet-canonicals list` shows the roles, and the launcher's `--help` names the file it writes.
 
 ## A builder seat's lines, filled in
@@ -129,3 +139,65 @@ The names, quotes and dates are made up.
 - **A dotfiles seat at work, as the limits in its line 4:** Read the public `dotfiles` repository to understand it,
   and to help with this machine's updates and upgrades. No seat on this machine writes it. If it needs a change,
   ask the director to tell Jeremy what and why.
+
+## Amending the setup
+
+Edit the private layer's source, never the deployed copy, then apply the layer. A running seat takes
+a change to its duties or to its record entry at its next start, so the director refreshes it. The
+names below are the skeleton's invented ones.
+
+### Change one seat's duties
+
+`widget-canonical` must run the tests before each report. Add this line to
+`dot_dotlocal/claude/seats/duties/widget-canonical.md`, which holds ten lines at most:
+
+```markdown
+- Run `make test` before you report work as done.
+```
+
+### Set a difference for every seat of a domain
+
+Put it in the layer's `dot_dotlocal/claude/CLAUDE.md`. Every session on the machine loads that file,
+unless `startFileImport` is `false`:
+
+```markdown
+- Where a text of the base says Jeremy, it means Alex.
+```
+
+A value of the fleet record that every seat shares, such as the model, goes in
+[`canonicalDefaults`](fleet-manifest.md#values-every-seat-shares-canonicaldefaults) instead.
+
+### Propose a change to the lines the base ships
+
+Don't edit the deployed `seat-lines.md`: the next apply overwrites it. Send whoever maintains the
+base one item, in the form [`reporting-feedback.md`](reporting-feedback.md) gives:
+
+- **The base item:** line 2 of the project seat's lines.
+- **The need:** each change lands through a reviewed pull request.
+- **What happened:** the line tells the seat to land without waiting for a yes.
+- **What I expected:** a way for a domain to require a review first.
+- **How often:** every change.
+- **The workaround:** a line in each project seat's duties file.
+- **The constraint:** machine policy.
+- **Seen or inferred:** seen.
+
+### Add, split or retire a seat
+
+The user decides this. Save the access of every seat before and after, and compare:
+
+```sh
+fleet-canonicals access --all --save before.json
+# change the record and apply the layer
+fleet-canonicals access --all --save after.json
+fleet-canonicals access --compare before.json after.json
+```
+
+- **Add:** declare the seat and write its duties file. Give it a first handoff (step 8 of
+  [Setting up a new machine](fleet-sessions.md#setting-up-a-new-machine)). The compare exits 1 and
+  names what it gained.
+- **Split:** move a repository, say `tools`, from one seat's `canonicalWrites` to a new seat's. Then
+  add the new seat as above.
+- **Retire:** first run `fleet-canonicals down atlas-builder` in a plain terminal, while the record
+  still declares it. Then delete its `canonical*` keys and its duties file. The compare shows
+  `SEAT GONE`. A program manager with no builder left is refused at its launch, so retire it too or
+  give it another builder.

@@ -12,6 +12,8 @@
 # of each unit, so adding or editing one re-runs it:
 #   disk-audit:       {{ include "dot_config/systemd/user/disk-audit.service" | sha256sum }} {{ include "dot_config/systemd/user/disk-audit.timer" | sha256sum }}
 #   machine-snapshot: {{ include "dot_config/systemd/user/machine-snapshot.service" | sha256sum }} {{ include "dot_config/systemd/user/machine-snapshot.timer" | sha256sum }}
+#   nightly audit:    {{ includeTemplate "dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl" . | sha256sum }}
+#                     (not started here: its owner enables it; the reload makes a changed unit count)
 #   retired:          scratch-expiring.timer (2026-12-07)
 #
 # A retired timer is stopped BEFORE the reload, then its failed state reset after it. By the time this

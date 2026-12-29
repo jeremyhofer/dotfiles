@@ -18,8 +18,8 @@ cat > "$tmp/bin/chezmoi" <<'STUB'
 #!/bin/sh
 case "$1" in
   status)  [ "${FAKE_STATUS_EMPTY:-}" = 1 ] || printf ' M .foo\n' ;;
-  managed) [ -n "${FAKE_MANAGED:-}" ] && printf '%s\n' "$FAKE_MANAGED" ;;
-  cat)     [ -n "${FAKE_BASE:-}" ] && printf '%s' "$FAKE_BASE" ;;
+  managed) [ -z "${FAKE_MANAGED:-}" ] || printf '%s\n' "$FAKE_MANAGED" ;;
+  cat)     [ -z "${FAKE_BASE:-}" ] || printf '%s' "$FAKE_BASE" ;;
   *)       : ;;
 esac
 STUB

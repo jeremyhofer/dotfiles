@@ -12,6 +12,8 @@
 # fallback removed, the refusal removed.
 #
 # Needs worktrunk (`wt`) and chezmoi; SKIPs without either. Run: sh tests/test-wt-fetch-base.sh
+# With `--only-if-plugin`, under a HOME that holds no worktrunk plugin it prints the plugin check's SKIP
+# line and stops before it copies anything of the checkout; tests/test-small-env.py runs it so.
 #
 # It asks the runner for the caller's HOME (`env` line in tests/coverage.map) to find the worktrunk
 # plugin installed under it, whose hook one check runs. It reads that path first, copies the plugin
@@ -27,10 +29,11 @@ command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not installed, so th
 
 TD=${TMPDIR:-/tmp}; TD=${TD%/}
 T=$(mktemp -d "$TD/test-fetch-base.XXXXXX") || exit 1
-trap 'rm -rf "$T"' EXIT
+trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 
 # The installed plugin, found under the caller's HOME before HOME moves.
 plugin_hooks=""
+no_plugin="  SKIP  no worktrunk Claude Code plugin under HOME/.claude/plugins (HOME is what this suite asks for)"
 for h in "${HOME:-/nonexistent}"/.claude/plugins/cache/worktrunk/worktrunk/*/hooks/hooks.json; do
   [ -f "$h" ] && plugin_hooks=$h
 done
@@ -41,6 +44,7 @@ if [ -n "$plugin_hooks" ]; then
     || { echo "FAIL: cannot copy the installed plugin"; exit 1; }
   plugin_hooks="$proot/hooks/hooks.json"
 fi
+if [ "${1:-}" = --only-if-plugin ] && [ -z "$plugin_hooks" ]; then echo "$no_plugin"; exit 0; fi
 mkdir -p "$T/home"
 HOME="$T/home"; export HOME
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
@@ -120,11 +124,6 @@ create "$C" w-mirror && [ "$(at "$C" w-mirror)" = "$(tip "$T/b/mirror.git" main)
   && ok "starts at the mirror's main" || no "fallback not used: $(cat "$T/err")"
 grep -q 'fetched from mirror' "$T/err" && ok "says it fell back" || no "fallback not reported: $(cat "$T/err")"
 
-echo "== a message that names a removal says a session does not run it =="
-grep -n 'remove it with' "$SCRIPT" >/dev/null \
-  && no "a message still tells its reader to run a removal" || ok "no message tells its reader to run a removal"
-grep -q "a session does not run" "$SCRIPT" && ok "the removal message says a session does not run it" || no "the removal message does not say a session does not run it"
-
 echo "== both unreachable: loud refusal, nothing created =="
 mv "$T/b/mirror.git" "$T/b/mirror.down"
 if create "$C" w-none; then no "creation succeeded with no remote reachable"; else ok "wt exits non-zero"; fi
@@ -152,7 +151,7 @@ grep -q "1 commit(s) not on origin" "$T/err" && ok "and names the commits it lac
 echo "== Claude Code's WorktreeCreate, through worktrunk's plugin, takes the same path =="
 # The plugin's own hook command, run verbatim from its installed hooks.json, as Claude Code runs it.
 if [ -z "$plugin_hooks" ]; then
-  echo "  SKIP  no worktrunk Claude Code plugin under HOME/.claude/plugins (HOME is what this suite asks for)"
+  echo "$no_plugin"
 elif ! command -v jq >/dev/null 2>&1; then
   echo "  SKIP  jq is not installed here"
 else
@@ -168,6 +167,18 @@ else
   plugin_create "$C" w-plugin-none >/dev/null && no "plugin path created with no remote reachable" \
     || ok "plugin WorktreeCreate fails with no remote reachable"
   git -C "$C" show-ref --verify --quiet refs/heads/w-plugin-none && no "plugin path left a branch" || ok "and leaves nothing behind"
+
+  # A refusal of worktree-cap, beside a fetch-base that succeeds, reaches the caller with its reason.
+  # Its limits file is in a home of its own, so no later case sees a limit.
+  mv "$T/p/forge.down" "$T/p/forge.git"
+  ln -sf "$here/../private_dot_local/bin/executable_worktree-cap" "$T/bin/worktree-cap"
+  mkdir -p "$T/caphome/.dotlocal"; printf 'new-per-day=0\n' > "$T/caphome/.dotlocal/worktree-cap"
+  (HOME="$T/caphome"; export HOME; plugin_create "$C" w-plugin-capped) >/dev/null \
+    && no "plugin path created over a worktree-cap limit" || ok "plugin WorktreeCreate fails over a worktree-cap limit"
+  grep -q 'worktree-cap: refusing' "$T/err" && grep -q 'new-per-day=0' "$T/err" \
+    && ok "and the reason reaches the caller" || no "no reason from worktree-cap: $(cat "$T/err")"
+  git -C "$C" show-ref --verify --quiet refs/heads/w-plugin-capped && no "the cap left a branch" || ok "and no branch is made"
+  [ -e "$C/.worktrees/w-plugin-capped" ] && no "the cap left a folder" || ok "and no folder"
 fi
 
 echo "== the script missing from PATH =="
@@ -175,7 +186,7 @@ fixture "$T/m"; C="$T/m/clone"
 rm -f "$T/bin/wt-fetch-base"
 # Drop every PATH directory that holds a deployed copy, so "missing" is true on an applied machine too.
 saved_path=$PATH
-PATH=$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r d; do
+PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r d; do
   [ -n "$d" ] && [ ! -e "$d/wt-fetch-base" ] && printf '%s:' "$d"; done); PATH=${PATH%:}
 create "$C" w-missing && no "opted in, script missing: creation went ahead from the local base" \
   || { grep -q 'not installed' "$T/err" && ok "opted in, script missing: creation refused, saying why" || no "refused without the reason: $(cat "$T/err")"; }
@@ -235,13 +246,23 @@ broken() { # <sed-script> <must-exist-fixed-string>
   use_script "$T/broken-$counter"
 }
 
+echo "== no remote once the worktree exists: the message hands over no removal =="
+fixture "$T/s"; C="$T/s/clone"
+create "$C" w-kept || no "fixture creation failed: $(cat "$T/err")"
+mv "$T/s/forge.git" "$T/s/forge.down"; mv "$T/s/mirror.git" "$T/s/mirror.down"
+(cd "$C/.worktrees/w-kept" && "$SCRIPT" pre-start main) >/dev/null 2>"$T/err"; rc=$?
+[ "$rc" = 1 ] && grep -q "could not fetch 'main'" "$T/err" && ok "says what is wrong" || no "no refusal (rc=$rc): $(cat "$T/err")"
+grep -q "Its worktree stays" "$T/err" && ok "says the worktree stays" || no "does not say the worktree stays: $(cat "$T/err")"
+grep -q "under a new branch name" "$T/err" && ok "says how to go on" || no "no way to go on: $(cat "$T/err")"
+grep -Eq 'worktree remove|wt remove' "$T/err" && no "hands over a removal command: $(cat "$T/err")" || ok "prints no removal command"
+
 echo "== RED: each guarantee fails when its code is removed =="
 fixture "$T/r1"; C="$T/r1/clone"
 broken 's/git("reset", "--hard", "--quiet", fetched)\[0\] != 0/False/' 'git("reset", "--hard", "--quiet", fetched)[0] != 0'
 create "$C" w --base rel; [ "$(at "$C" w)" != "$(tip "$T/r1/forge.git" rel)" ] \
   && ok "move to the fetched commit removed: the rel base is stale" || no "broken copy still fresh"
 fixture "$T/r2"; C="$T/r2/clone"
-broken 's/^FETCH = ("fetch", "--quiet")$/FETCH = ("rev-parse", "--git-dir", "--")/' 'FETCH = ("fetch", "--quiet")'
+broken 's/^FETCH = ("fetch", "--quiet", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance")$/FETCH = ("rev-parse", "--git-dir", "--")/' 'FETCH = ("fetch", "--quiet", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance")'
 create "$C" w --base origin/rel; [ "$(at "$C" w)" != "$(tip "$T/r2/forge.git" rel)" ] \
   && ok "fetches removed: the origin/rel base is stale" || no "broken copy still fresh"
 fixture "$T/r3"; C="$T/r3/clone"; mv "$T/r3/forge.git" "$T/r3/forge.down"
@@ -271,6 +292,128 @@ fixture "$T/k"; C="$T/k/clone"; git -C "$C" pack-refs --all --prune
 create "$C" w-packed --base rel && [ "$(at "$C" w-packed)" = "$(tip "$T/k/forge.git" rel)" ] \
   && ok "a base that is a packed local branch: starts at the forge's rel" || no "packed base mishandled: $(cat "$T/err")"
 # ---- end of the added block ----
+
+echo "== the marker is in a folder of its own under the home, and no link is followed =="
+STATE="$HOME/.local/state/wt-fetch-base"
+# The file for one repository: the hash of its common Git folder's real path.
+state_of() {
+  python3 -c 'import hashlib, os, sys; print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "$1/.git"
+}
+outside="$T/precious"
+kept() { [ "$(cat "$outside")" = "keep me" ] && ok "$1: the outside file keeps its content" || no "$1: the outside file was written: $(cat "$outside")"; }
+fresh_at_forge() { [ "$(at "$C" "$2")" = "$(tip "$1/forge.git" main)" ] && ok "$3: the base is still fetched" || no "$3: $(cat "$T/err")"; }
+
+fixture "$T/s"; C="$T/s/clone"; printf 'keep me\n' > "$outside"
+ln -s "$outside" "$C/.git/wt-fetch-base.last"
+create "$C" w-oldlink; fresh_at_forge "$T/s" w-oldlink "a link at the old place"
+kept "a link at the old place"
+f="$STATE/$(state_of "$C")"
+case $(cat "$f" 2>/dev/null) in "origin "*) ok "the marker is written there" ;; *) no "no marker at its place" ;; esac
+python3 -c 'import os, sys; sys.exit(os.stat(sys.argv[1]).st_mode & 0o777 != 0o700)' "$STATE" \
+  && ok "the folder has mode 0700" || no "the folder's mode is not 0700"
+
+rm -f "$f"; ln -s "$outside" "$f"
+create "$C" w-filelink; fresh_at_forge "$T/s" w-filelink "a link as the marker"
+kept "a link as the marker"
+rm -f "$f"; ln -s "$T/dangling" "$f"
+create "$C" w-dangling; [ ! -e "$T/dangling" ] && ok "a dangling link as the marker: nothing is made at its end" || no "a file was made through a dangling link"
+
+mv "$STATE" "$STATE.real"; mkdir "$T/elsewhere"; printf 'keep me\n' > "$T/elsewhere/$(state_of "$C")"
+ln -s "$T/elsewhere" "$STATE"
+create "$C" w-folderlink; fresh_at_forge "$T/s" w-folderlink "a link as the folder"
+outside="$T/elsewhere/$(state_of "$C")"; kept "a link as the folder"
+rm -f "$STATE"; mv "$STATE.real" "$STATE"
+
+# Where the folder cannot be written, as inside a sandbox: no marker, and none in the Git folder. The old
+# marker is no longer read either: one that names the mirror, which has a commit of its own, is ignored.
+fixture "$T/u"; C="$T/u/clone"
+git -C "$T/u/pusher" checkout -q main; commit "$T/u/pusher" mirror-only; git -C "$T/u/pusher" push -q mirror main 2>/dev/null
+[ "$(tip "$T/u/mirror.git" main)" != "$(tip "$T/u/forge.git" main)" ] && ok "fixture: the mirror differs from the forge" || no "fixture: the mirror does not differ"
+printf 'mirror %s\n' "$(date +%s)" > "$C/.git/wt-fetch-base.last"; cp "$C/.git/wt-fetch-base.last" "$T/oldmarker"
+chmod 500 "$STATE"
+if [ "$(id -u)" = 0 ]; then
+  echo "  SKIP  root writes through the mode"
+else
+  create "$C" w-ro; fresh_at_forge "$T/u" w-ro "a folder that cannot be written"
+  [ ! -e "$STATE/$(state_of "$C")" ] && ok "and no marker is written" || no "a marker was written"
+  cmp -s "$T/oldmarker" "$C/.git/wt-fetch-base.last" && ok "and the Git folder's old file is left as it was" \
+    || no "the Git folder was written"
+  rm -f "$C/.git/wt-fetch-base.last"
+  create "$C" w-ro2; [ ! -e "$C/.git/wt-fetch-base.last" ] && ok "nor is one made there" || no "fell back to the Git folder"
+fi
+chmod 700 "$STATE"
+
+echo "== the fetch writes no .git/FETCH_HEAD, where git would follow a link =="
+fixture "$T/h"; C="$T/h/clone"; outside="$T/precious"; printf 'keep me\n' > "$outside"
+rm -f "$C/.git/FETCH_HEAD"; ln -s "$outside" "$C/.git/FETCH_HEAD"
+create "$C" w-fetchhead; fresh_at_forge "$T/h" w-fetchhead "a link at .git/FETCH_HEAD"
+kept "a link at .git/FETCH_HEAD"
+
+echo "== no git of this tool runs the repository's fsmonitor program =="
+fixture "$T/n"; C="$T/n/clone"; N="$T/n/linked"
+printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\nexit 1\n' "$T" > "$T/fsmonitor"; chmod +x "$T/fsmonitor"
+git -C "$C" worktree add -q -b w-fsm "$N" main
+git -C "$C" config core.fsmonitor "$T/fsmonitor"
+git -C "$N" status --porcelain >/dev/null 2>&1
+[ -e "$T/fsmonitor-ran" ] && ok "fixture: a plain git status runs the program" || no "fixture: the program is not run"
+rm -f "$T/fsmonitor-ran"
+fsm_hooks() { (cd "$C" && "$1" pre-switch w-fsm-new) 2>"$T/err" && (cd "$N" && "$1" pre-start main) 2>>"$T/err"; }
+fsm_hooks "$SCRIPT" && [ "$(at "$C" w-fsm)" = "$(tip "$T/n/forge.git" main)" ] \
+  && ok "both hooks run, and the branch is moved" || no "the hooks did not do their work: $(cat "$T/err")"
+[ ! -e "$T/fsmonitor-ran" ] && ok "and the program did not run" || no "the repository's fsmonitor program ran"
+git -C "$N" -c core.fsmonitor=false reset -q --hard main
+sed 's/^SAFE = .*/SAFE = ()/' "$SCRIPT" > "$T/broken-fsm"; chmod +x "$T/broken-fsm"
+cmp -s "$SCRIPT" "$T/broken-fsm" && no "broken copy is identical to the script (sed matched nothing): SAFE"
+fsm_hooks "$T/broken-fsm"
+[ -e "$T/fsmonitor-ran" ] && ok "RED: without core.fsmonitor=false the program runs" || no "broken copy did not run the program"
+
+echo "== a reftable repository, where a worktree's HEAD file is a stub =="
+fixture "$T/t"; C="$T/t/clone"
+if git -C "$C" refs migrate --ref-format=reftable 2>"$T/err"; then
+  create "$C" w-table && [ "$(at "$C" w-table)" = "$(tip "$T/t/forge.git" main)" ] \
+    && ok "starts at the forge's main" || no "reftable: base stale or failed: $(cat "$T/err")"
+  grep -q "'w-table' starts at" "$T/err" && ! grep -q invalid "$T/err" \
+    && ok "and the message names the branch" || no "reftable: the branch is not named: $(cat "$T/err")"
+else
+  echo "  SKIP  this git cannot make a reftable repository: $(cat "$T/err")"
+fi
+
+echo "== a marker that is no file, and a folder of another user's =="
+fixture "$T/f"; C="$T/f/clone"; f="$STATE/$(state_of "$C")"
+mkfifo "$f"; create "$C" w-fifo; fresh_at_forge "$T/f" w-fifo "a FIFO as the marker"
+[ -p "$f" ] && ok "and it is left as it is" || no "the FIFO was replaced"
+rm -f "$f"; mkdir "$f"; create "$C" w-dir; fresh_at_forge "$T/f" w-dir "a folder as the marker"
+rmdir "$f"
+# A FIFO that holds a line reads like the marker, so only the check for a regular file refuses it.
+python3 -B -c '
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("tool", sys.argv[1])
+tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("tool", loader))
+loader.exec_module(tool)
+os.mkfifo(sys.argv[3])
+held = os.open(sys.argv[3], os.O_RDWR | os.O_NONBLOCK)
+os.write(held, b"mirror 1\n")
+try:
+    tool.open_marker(sys.argv[2])
+except OSError:
+    sys.exit(0)
+sys.exit(1)
+' "$SCRIPT" "$C/.git" "$f" && ok "a FIFO that holds a line is not read as the marker" || no "a FIFO was read as the marker"
+rm -f "$f"
+# Without root: the tool is loaded and told that it runs as another user.
+python3 -B -c '
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("tool", sys.argv[1])
+tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("tool", loader))
+loader.exec_module(tool)
+owner = os.getuid()
+tool.os.getuid = lambda: owner + 1
+try:
+    tool.open_marker(sys.argv[2], create=True)
+except PermissionError:
+    sys.exit(0)
+sys.exit(1)
+' "$SCRIPT" "$C/.git" && ok "a folder of another user is refused" || no "a folder of another user was used"
 
 printf '\npassed %s, failed %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && echo PASS

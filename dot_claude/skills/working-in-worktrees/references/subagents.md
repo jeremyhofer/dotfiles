@@ -6,7 +6,7 @@ Giving a subagent `isolation: worktree` creates a worktree on a fresh branch for
 
 - **Its base is whatever the remote has**, fetched at creation where `wt-fetch-base` is enabled.
   Push the work it builds on first (a hook warns at dispatch when the checkout has commits on no
-  remote). Have its prompt name the expected base commit, so it can check. For a stream's
+  remote). Where no hook runs, `git log --oneline HEAD --not --remotes` lists them. Have its prompt name the expected base commit, so it can check. For a stream's
   branch: SKILL.md, A stream across sessions, rule 4.
 - **It installs before any gate**, like any new worktree.
 - **A builder that cannot commit keeps what it hands back outside its worktree.** One without
@@ -16,11 +16,10 @@ Giving a subagent `isolation: worktree` creates a worktree on a fresh branch for
   judges it unchanged (the Agent tool's own description: "auto-cleaned if unchanged"), and a gitignored or never-staged output can go with it. Reported from a
   managed machine on 2026-12-11 (platform and build not recorded): such an output was deleted at
   hand-back.
-- **The dispatching session owns the cleanup**: review, land, then hand the removal over.
+- **The dispatching session owns the cleanup**: review, land, then finish the worktree.
   - A subagent's finished worktree stays in the worktree directory.
-  - Once its work is landed, the person removes it in their own terminal.
-  - First do the checks in Removing it.
-  - Hand the removal over when a list is due (SKILL.md, Removing it, step 4).
+  - Once its work is landed, do the checks in Removing it.
+  - Then delete its rebuilt folders and leave it (SKILL.md, Removing it, step 4).
   - A session that ends with unlanded work in a worktree it created names the branch and its commit
     in its handoff.
 

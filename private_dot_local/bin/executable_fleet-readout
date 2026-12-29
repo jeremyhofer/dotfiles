@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """fleet-readout -- the fixed format of the readouts Jeremy asks for: week, usage, fleet, closure.
 
 WHY IT EXISTS. The same four readouts are asked for again and again, and each time the shape
@@ -253,7 +253,8 @@ tool or a file is cleaned as in closure. The sources, by section:
               `origin/HEAD`, not the integration branch itself) that `git for-each-ref --no-merged`
               says are not merged into its integration branch (`fleet-decl --values branch`,
               default `main`; the local branch, else `origin/<branch>`), with the tip's date and
-              the mtime of FETCH_HEAD in the repository's common git directory (`never` if absent).
+              the newer of FETCH_HEAD's mtime in the repository's common git directory and the time
+              `wt-fetch-base` recorded for a fetch of origin (`never` if neither is there).
   registers   Per manifest repository with a `docs/register`: `register stats --json` and `register
               list --json` (every entry, closed ones included, to count those over the roll-off
               size). Columns follow the register's status order, `blocked` included, then `other`: the
@@ -282,7 +283,8 @@ tool or a file is cleaned as in closure. The sources, by section:
 UNLANDED BRANCHES. `unlanded` is not a skeleton either: it prints one plain list, with no data file and no
 `lint`. For each repository of the manifest it lists the branches of the local copy of `origin` that
 are not merged into `origin/<default branch>` (`fleet-decl --values branch`, default `main`). It
-fetches nothing and writes to no repository; it says when each copy was last fetched, and a seat's count line
+fetches nothing and writes to no repository; it says when each copy was last fetched (the newer of FETCH_HEAD's
+time and `wt-fetch-base`'s record of a fetch of origin, since its fetches write no FETCH_HEAD), and a seat's count line
 names each copy it rests on that was fetched over 24 hours ago, or never. A line holds the project,
 the branch, the commit, the commit's age, the seat, and what the branch waits for or `NO REASON`. The
 seat is the one whose `canonicalWrites` names the repository, else the repository's own `canonical`, else
@@ -451,6 +453,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1236,6 +1239,31 @@ def sec_seats(names, now_dt):
     return blocks + _guard("sessions", lambda: _sessions_blocks(names, now_dt))
 
 
+def _fetch_base_time(common):
+    """When `wt-fetch-base`, whose fetches write no FETCH_HEAD, last recorded a fetch of origin for this
+    repository; None without such a record. No link is followed, and only a regular file is read."""
+    folder = os.path.join(os.path.expanduser("~"), ".local", "state", "wt-fetch-base")
+    name = hashlib.sha256(os.fsencode(os.path.realpath(common))).hexdigest()
+    try:
+        at = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if os.fstat(at).st_uid != os.getuid():
+                return None
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=at)
+        finally:
+            os.close(at)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            line = os.read(fd, 64)
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+    found = re.fullmatch(rb"origin ([0-9]{1,10})\n?", line)
+    return int(found.group(1)) if found else None
+
+
 def _fetch_time(repo):
     r = _run(["git", "-C", repo, "rev-parse", "--git-common-dir"])
     if r.returncode != 0 or not r.stdout.strip():
@@ -1243,11 +1271,15 @@ def _fetch_time(repo):
     common = r.stdout.strip().splitlines()[0]
     if not os.path.isabs(common):
         common = os.path.join(repo, common)
+    times = [_fetch_base_time(common)]
     try:
-        return datetime.datetime.fromtimestamp(os.stat(os.path.join(common, "FETCH_HEAD")).st_mtime,
-                                               datetime.timezone.utc).strftime(MIN_FMT)
+        times.append(os.stat(os.path.join(common, "FETCH_HEAD")).st_mtime)
     except OSError:
+        pass
+    times = [t for t in times if t is not None]
+    if not times:
         return "never"
+    return datetime.datetime.fromtimestamp(max(times), datetime.timezone.utc).strftime(MIN_FMT)
 
 
 def _no_merged(repo, integration, bases, namespaces, fields):

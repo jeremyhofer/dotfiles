@@ -23,9 +23,15 @@ Open this when you are the hub, or you place, repair or re-stamp a pointer. Path
     uncommitted changes, and holds back every later handoff of that seat (`NOT-PLACED`). Handoffs
     placed earlier under dated names stay where they are, and a pointer that names one still resolves.
   - It leaves files that are not a canonical's dated handoff for a judgment call (`NEEDS-JUDGMENT`).
-  - It repoints each pointer that named the staged copy at `<name>.md`.
+  - It repoints each pointer that named the staged copy at `<name>.md`. Every run does the same for
+    a pointer at a staged copy whose text an earlier run committed there, or one marked `SUPERSEDED`.
+    It writes a pointer only under the seat's stage lock, which `stage` and `handoff --set` take too.
+  - `OLDER-IN-FORCE`, `NOT-REPOINTED` or `BY-HAND` names a seat whose pointer or `<name>.md` needs
+    you. Do what the line says, then run `place` again. `status` shows `handoff BY-HAND` too. `follow`
+    queues nothing for a seat under `OLDER-IN-FORCE`.
   - It then removes each staging copy whose content is in a commit of its placed copy and that no
-    pointer names. It keeps, and counts, any whose content is in no commit.
+    pointer and no `OLDER-IN-FORCE` line names. It keeps, and counts, any whose content is in no
+    commit.
   - An edit to a staged handoff after it was placed is placed again at the next `place`, as one more
     commit of `<name>.md`. **So prefer not to edit a staged handoff once it is placed;** if you must,
     tell the hub, and point your pointer at the staging copy only until it is placed.

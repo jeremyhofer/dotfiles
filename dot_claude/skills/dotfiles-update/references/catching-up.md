@@ -16,6 +16,7 @@ or blocks every commit afterwards.
 
 **Why the manifest check comes before the apply:** the base's commit hooks read the repository manifest
 (`~/Devel/mani.yaml`) through `fleet-decl`, and refuse a commit they cannot classify. A manifest on an
-older schema, or none at all, then shows up as refused commits rather than as one clear report. Run
-`fleet-decl` and `overlay-doctor` from the pulled source: a deployed `fleet-decl` is the old one until
-the apply.
+older schema then shows up as refused commits rather than as one clear report. With no manifest,
+`run-repo-gates` lets the commit through with one line, and the repository's gate does not run. Only
+`leak-guard` still refuses, where the domain supplies patterns. Run `fleet-decl` and `overlay-doctor`
+from the pulled source: a deployed `fleet-decl` is the old one until the apply.
