@@ -14,7 +14,8 @@ _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-lint="$here/../private_dot_local/bin/executable_adr-lint"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+lint="$here/../${SOURCE_DIR}private_dot_local/bin/executable_adr-lint"
 pass=0
 fail=0
 ok()  { pass=$((pass + 1)); echo "ok:   $1"; }

@@ -20,8 +20,9 @@
 # into a scratch HOME, and runs everything, worktrunk and chezmoi included, under that HOME.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 . "$here/git-isolate.sh"
-SCRIPT="$here/../private_dot_local/bin/executable_wt-fetch-base"
+SCRIPT="$here/../${SOURCE_DIR}private_dot_local/bin/executable_wt-fetch-base"
 SRC=$(cd "$here/.." && pwd)
 [ -x "$SCRIPT" ] || { echo "FAIL: $SCRIPT missing or not executable"; exit 1; }
 command -v wt >/dev/null 2>&1 || { echo "SKIP: worktrunk (wt) not installed"; exit 0; }
@@ -55,7 +56,7 @@ python3 "$here/source_copy.py" test-wt-fetch-base.sh "$SRC" "$T/source" || { ech
 CONF="$T/base.toml"
 printf 'sourceDir = "%s"\n[data]\n' "$SRC" > "$T/chezmoi.toml"
 chezmoi --config "$T/chezmoi.toml" --source "$T/source" --persistent-state "$T/chezmoi.db" \
-  execute-template < "$SRC/dot_config/worktrunk/base.toml.tmpl" > "$CONF" \
+  execute-template < "$SRC/${SOURCE_DIR}dot_config/worktrunk/base.toml.tmpl" > "$CONF" \
   || { echo "FAIL: the shipped base.toml.tmpl does not render"; exit 1; }
 
 pass=0; fail=0
@@ -171,7 +172,7 @@ else
   # A refusal of worktree-cap, beside a fetch-base that succeeds, reaches the caller with its reason.
   # Its limits file is in a home of its own, so no later case sees a limit.
   mv "$T/p/forge.down" "$T/p/forge.git"
-  ln -sf "$here/../private_dot_local/bin/executable_worktree-cap" "$T/bin/worktree-cap"
+  ln -sf "$here/../${SOURCE_DIR}private_dot_local/bin/executable_worktree-cap" "$T/bin/worktree-cap"
   mkdir -p "$T/caphome/.dotlocal"; printf 'new-per-day=0\n' > "$T/caphome/.dotlocal/worktree-cap"
   (HOME="$T/caphome"; export HOME; plugin_create "$C" w-plugin-capped) >/dev/null \
     && no "plugin path created over a worktree-cap limit" || ok "plugin WorktreeCreate fails over a worktree-cap limit"
@@ -204,7 +205,7 @@ echo "== the dependency install sees the fetched tree, not the stale one =="
 # entries of one hook table run concurrently, and a per-project table runs only after the global one
 # (which holds fetch-base) has finished. That ordering is what keeps an install off the stale
 # lockfile; this pins it, with a stub install that records the lockfile it saw.
-GEN="$here/../private_dot_local/bin/executable_wt-config-gen"
+GEN="$here/../${SOURCE_DIR}private_dot_local/bin/executable_wt-config-gen"
 grep -qF 'pre-start.bootstrap = "wt-bootstrap"\n' "$GEN" \
   && ok "wt-config-gen still emits bootstrap as a per-project pre-start entry" \
   || no "wt-config-gen no longer emits bootstrap as assumed here; re-check the ordering"

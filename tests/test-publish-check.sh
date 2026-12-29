@@ -17,6 +17,7 @@
 set -u
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 . "$here/git-isolate.sh"
 tool="$here/../setup/publish-check"
 tmp=$(mktemp -d "$_TMP/test-publish-check.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -414,7 +415,7 @@ echo "changelog archives"
 # published <name>: a scratch repository whose publish remote holds two entries and that .chezmoiignore.
 published() {
   mk "$1"
-  cp "$here/../.chezmoiignore" "$w/.chezmoiignore"
+  cp "$here/../${SOURCE_DIR}.chezmoiignore" "$w/.chezmoiignore"
   put "$w" CHANGELOG.md "# Changelog
 
 ## $D

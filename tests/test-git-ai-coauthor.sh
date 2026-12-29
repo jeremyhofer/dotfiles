@@ -13,8 +13,9 @@
 # Run: sh ~/.local/share/chezmoi/tests/test-git-ai-coauthor.sh
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -u
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 
-HOOK="$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_git-ai-coauthor"
+HOOK="$(cd "$(dirname "$0")/.." && pwd)/${SOURCE_DIR}private_dot_local/bin/executable_git-ai-coauthor"
 TRAILER='Co-Authored-By: Claude <noreply@anthropic.com>'
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 # The model lookup reads Claude Code's transcripts. Point it at an empty stand-in and clear the

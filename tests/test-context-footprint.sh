@@ -6,7 +6,8 @@
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -u
 HERE=${0:A:h}
-TOOL="$HERE/../private_dot_local/bin/executable_context-footprint"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+TOOL="$HERE/../${SOURCE_DIR}private_dot_local/bin/executable_context-footprint"
 [[ -f "$TOOL" ]] || { print "FAIL: tool not found at $TOOL"; exit 1 }
 
 fail=0

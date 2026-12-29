@@ -9,11 +9,12 @@
 set -u
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 base=$(cd "$here/.." && pwd)
-tool="${CPS_TOOL:-$base/private_dot_local/bin/executable_claude-project-settings}"   # CPS_TOOL: a planted copy
+tool="${CPS_TOOL:-$base/${SOURCE_DIR}private_dot_local/bin/executable_claude-project-settings}"   # CPS_TOOL: a planted copy
 tmp=$(mktemp -d "$_TMP/test-claude-project-settings.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 command -v jq >/dev/null 2>&1 || { echo "FAIL: jq absent"; exit 1; }
-mkdir -p "$tmp/bin"; ln -s "$base/private_dot_local/bin/executable_fleet-decl" "$tmp/bin/fleet-decl"
+mkdir -p "$tmp/bin"; ln -s "$base/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" "$tmp/bin/fleet-decl"
 PATH="$tmp/bin:$PATH"; export PATH
 fails=0
 ok()  { printf '  ok    %s\n' "$1"; }

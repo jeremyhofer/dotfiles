@@ -11,7 +11,8 @@
 # Run: sh tests/test-claude-worklog-hook.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-HOOK="$here/../private_dot_local/bin/executable_claude-worklog-hook"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+HOOK="$here/../${SOURCE_DIR}private_dot_local/bin/executable_claude-worklog-hook"
 [ -x "$HOOK" ] || { echo "FAIL: $HOOK is missing or not executable"; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not present"; exit 0; }
 

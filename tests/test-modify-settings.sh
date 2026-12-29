@@ -10,6 +10,7 @@
 set -u
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 HERE=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 SRC="$HERE/.."
 TMP=$(mktemp -d "$_TMP/test-modify-settings.XXXXXX"); trap 'rm -rf "$TMP"' EXIT
 fail=0
@@ -20,7 +21,7 @@ command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not present"; exit 0
 : > "$TMP/chezmoi.toml"
 render() { # <source dir> <output script>: the merge template as chezmoi renders it from that source
   chezmoi --config "$TMP/chezmoi.toml" --persistent-state "$TMP/chezmoistate.boltdb" --source "$1" \
-    --destination "$TMP/home" execute-template < "$SRC/dot_claude/modify_settings.json.tmpl" > "$2"
+    --destination "$TMP/home" execute-template < "$SRC/${SOURCE_DIR}dot_claude/modify_settings.json.tmpl" > "$2"
 }
 SCRIPT="$TMP/modify_settings.json"
 render "$TMP/source" "$SCRIPT" || { echo "FAIL: the merge template does not render from this repository"; exit 1; }
@@ -408,7 +409,7 @@ out=$(run '{"env":{"OLD_A":"1"}}' "$frag")
 # the base's (an entry both declare kept once), never replacing it; the join still replaces the live
 # array, so a grant added by hand is reverted; and a second apply changes nothing.
 plant() { # <name> <toml rows>: a source tree holding only those grant rows; prints the rendered script
-  mkdir -p "$TMP/$1/.chezmoidata" "$TMP/$1/.chezmoitemplates"; cp "$SRC"/.chezmoitemplates/sandbox-lock.* "$TMP/$1/.chezmoitemplates/"; printf '%s\n' "$2" > "$TMP/$1/.chezmoidata/sandbox-grants.toml"
+  mkdir -p "$TMP/$1/.chezmoidata" "$TMP/$1/.chezmoitemplates"; cp "$SRC"/${SOURCE_DIR}.chezmoitemplates/sandbox-lock.* "$TMP/$1/.chezmoitemplates/"; printf '%s\n' "$2" > "$TMP/$1/.chezmoidata/sandbox-grants.toml"
   render "$TMP/$1" "$TMP/$1.sh" 2>"$TMP/render-err" || { echo "FAIL: $1 does not render: $(cat "$TMP/render-err")" >&2; fail=1; }
   printf '%s' "$TMP/$1.sh"
 }
@@ -513,7 +514,7 @@ done
 render_with() { # <toml [data] body> <output script>
   printf '[data]\n%s\n' "$1" > "$TMP/chezmoi-$$.toml"
   chezmoi --config "$TMP/chezmoi-$$.toml" --persistent-state "$TMP/chezmoistate-$$.boltdb" --source "$TMP/source" \
-    --destination "$TMP/home" execute-template < "$SRC/dot_claude/modify_settings.json.tmpl" > "$2"
+    --destination "$TMP/home" execute-template < "$SRC/${SOURCE_DIR}dot_claude/modify_settings.json.tmpl" > "$2"
 }
 runs() { printf '%s' "$2" | CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" HOME=/h bash "$1" 2>"$TMP/err"; }
 shims_cmd='/h/.local/bin/claude-mise-path-hook --shims /h/.local/share/mise/shims'

@@ -11,8 +11,9 @@ set -eu
 # textually against one a tool reports back normalized. Strip it once, here.
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
-co="$here/../private_dot_local/bin/executable_chezmoi-overlay"
-zshrc="$here/../dot_zshrc.tmpl"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+co="$here/../${SOURCE_DIR}private_dot_local/bin/executable_chezmoi-overlay"
+zshrc="$here/../${SOURCE_DIR}dot_zshrc.tmpl"
 
 [ -f "$co" ] || { echo "FAIL: base does not ship chezmoi-overlay"; exit 1; }
 echo "ok:   base ships chezmoi-overlay"

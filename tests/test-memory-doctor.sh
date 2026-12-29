@@ -9,8 +9,9 @@
 
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -uo pipefail
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 
-DOC="$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_memory-doctor"
+DOC="$(cd "$(dirname "$0")/.." && pwd)/${SOURCE_DIR}private_dot_local/bin/executable_memory-doctor"
 pass=0; fail=0
 # Assert against a captured string WITHOUT a pipeline. `printf ... | grep -q` reads the PIPELINE's
 # status: grep -q exits on first match, printf takes SIGPIPE, and under `set -o pipefail` a
@@ -30,7 +31,7 @@ trap 'rm -rf "$TMP"' EXIT
 # it rather than whatever a machine has deployed: the CI bridge's worker has no ~/.local/bin on its
 # PATH, and there every `stale` case failed with "register ... is not on PATH" (2026-12-05).
 mkdir -p "$TMP/srcbin"
-ln -s "$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_register" "$TMP/srcbin/register"
+ln -s "$(cd "$(dirname "$0")/.." && pwd)/${SOURCE_DIR}private_dot_local/bin/executable_register" "$TMP/srcbin/register"
 PATH="$TMP/srcbin:$PATH"; export PATH
 
 STORES="$TMP/projects"; STORE="$STORES/-test/memory"; mkdir -p "$STORE"

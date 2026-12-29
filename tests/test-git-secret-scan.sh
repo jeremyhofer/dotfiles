@@ -17,8 +17,9 @@ _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp
 set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-HOOK="$root/private_dot_local/bin/executable_git-secret-scan"
-FLOOR="$root/dot_config/gitleaks/floor.toml"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+HOOK="$root/${SOURCE_DIR}private_dot_local/bin/executable_git-secret-scan"
+FLOOR="$root/${SOURCE_DIR}dot_config/gitleaks/floor.toml"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # A fake age identity: the prefix split so this file never holds the whole token, then 58 characters

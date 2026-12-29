@@ -3,7 +3,8 @@
 # is supplied through INSTALL_CLAUDE_PLUGINS_DECLARED, the same path the tool reads a fragment into.
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 here=$(cd "$(dirname "$0")" && pwd)
-script="$here/../private_dot_local/bin/executable_install-claude-plugins"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+script="$here/../${SOURCE_DIR}private_dot_local/bin/executable_install-claude-plugins"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "ok:   $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1 -> $2"; }

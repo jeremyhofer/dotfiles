@@ -10,16 +10,17 @@
 
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -uo pipefail
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 # No machine-global git config, so none of its commit hooks or signing settings reach the scratch
 # repositories below.
 . "$(dirname "$0")/git-isolate.sh"
 
-TOOL="$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_fleet-canonicals"
+TOOL="$(cd "$(dirname "$0")/.." && pwd)/${SOURCE_DIR}private_dot_local/bin/executable_fleet-canonicals"
 export FLEET_HELP_TEXT="${TOOL%/bin/*}/share/fleet-canonicals/help.txt"
 # The fleet's Conventional Commit check: a repository whose commit path runs it refused the
 # placement commit's old subject, `handoffs: place ...` (2026-12-06), so every placement commit is
 # held to it here.
-LINT="$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_commit-msg-lint"
+LINT="$(cd "$(dirname "$0")/.." && pwd)/${SOURCE_DIR}private_dot_local/bin/executable_commit-msg-lint"
 pass=0; fail=0
 # Assertions test captured strings through herestrings, never a pipeline into grep -q: under
 # pipefail the pipeline's status can report a successful match as a failure, depending on timing.
@@ -646,7 +647,7 @@ reset; out=$(env -u XDG_CONFIG_HOME HOME="$TMP/case/empty-home" "$TOOL" stage al
 
 printf '\n== stage with the shipped list ==\n'
 prep
-export HANDING_OVER_WORK_FORMS="$(cd "$(dirname "$0")/.." && pwd)/dot_config/handing-over-work/forms.json"
+export HANDING_OVER_WORK_FORMS="$(cd "$(dirname "$0")/.." && pwd)/${SOURCE_DIR}dot_config/handing-over-work/forms.json"
 handoff "$SRC" "$BP"
 refused "a draft without the shipped list's parts is refused, naming the first" 'What follows'
 { printf '# Park\n\nSupersedes `%s`.\n%s\n' "$BP" "$FOLLOWLINE"; for p in 'What follows' 'Read first' 'Next step' 'Not written elsewhere'; do sec '##' "$p" x; done; } > "$SRC"

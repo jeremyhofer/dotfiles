@@ -23,7 +23,8 @@
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-HOOK="$here/../private_dot_local/bin/executable_claude-scratch-hook"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+HOOK="$here/../${SOURCE_DIR}private_dot_local/bin/executable_claude-scratch-hook"
 
 [ -x "$HOOK" ] || { echo "FAIL: $HOOK is missing or not executable"; exit 1; }
 

@@ -19,6 +19,7 @@
 # Run: `sh tests/test-repo-hygiene.sh`
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 root=$(cd "$here/.." && pwd)
 command -v git >/dev/null 2>&1 || { echo "SKIP: git not available"; exit 0; }
 git -C "$root" rev-parse --git-dir >/dev/null 2>&1 || { echo "SKIP: not a git checkout"; exit 0; }
@@ -47,7 +48,7 @@ echo "ok:   no tracked symlink dangles"
 # the tree was at zero blocking when this check was added, so there is no backlog for a ratchet to
 # protect. No marker vocabulary is passed: record ids are refused in all added content by the
 # publish-boundary guard, and a public tree cannot carry that private list anyway.
-lint="$root/private_dot_local/bin/executable_comment-lint"
+lint="$root/${SOURCE_DIR}private_dot_local/bin/executable_comment-lint"
 command -v python3 >/dev/null 2>&1 || { echo "FAIL: python3 not available, so the comment check cannot run"; exit 1; }
 if ! out=$(cd "$root" && python3 "$lint" --blocking-only 2>&1); then
   echo "FAIL: a source comment depends on context this tree cannot carry:"
@@ -106,7 +107,7 @@ fi
 # one is some other domain). The allowed lines are the config template's own, which store the value. The
 # Python and shell readers of `chezmoi data` (overlay-doctor, bootstrap-mac.sh) are held by their
 # own suites.
-found=$(git -C "$root" ls-files -z -- '*.tmpl' '.chezmoiignore' '.chezmoiremove' '**/.chezmoiignore' \
+found=$(git -C "$root" ls-files -z -- '*.tmpl' "${SOURCE_DIR}.chezmoiignore" "${SOURCE_DIR}.chezmoiremove" '**/.chezmoiignore' \
   | xargs -0 -I{} grep -nH -E '(^|[^A-Za-z0-9_$])\.domain([^A-Za-z0-9_]|$)|\{\{[^}]*\$domain' "$root/{}" 2>/dev/null \
   | grep -v -E '/\.chezmoi\.toml\.tmpl:[0-9]+:(\{\{- \$domain := promptStringOnce \. "domain"|    domain = \{\{ \$domain \| quote \}\})' || true)
 if [ -n "$found" ]; then

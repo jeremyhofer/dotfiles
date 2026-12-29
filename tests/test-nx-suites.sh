@@ -30,6 +30,7 @@
 # the suites goes through Nx, which needs both, so the skip is only for a run of this file by hand.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 root=$(cd "$here/.." && pwd)
 plugin="$root/tools/nx/suites.js"
 
@@ -416,12 +417,12 @@ echo "== the differential: Nx's reach against the map's own dialect"
 # exemption) matches, a suite file that claims itself, a dot file, and a path nested under a
 # directory that a one-level `*` glob (tests/*.sh) must not reach, added to the scratch copy.
 mkdir -p "$ws/tests/nested" && : > "$ws/tests/nested/x.sh" && printf 'exempt tests/nested/**\n' >> "$ws/tests/coverage.map" && git -C "$ws" add -A
-for p in private_dot_local/bin/executable_hc-status \
+for p in ${SOURCE_DIR}private_dot_local/bin/executable_hc-status \
          tests/git-isolate.sh \
-         private_dot_local/bin/executable_git-clone-worktree \
+         ${SOURCE_DIR}private_dot_local/bin/executable_git-clone-worktree \
          setup/chezmoi-safe-apply \
          tests/test-fleet-decl.sh \
-         .chezmoiignore \
+         ${SOURCE_DIR}.chezmoiignore \
          tests/nested/x.sh; do
   expect=$(node -e '
     const pl = require(process.argv[1]); const p = process.argv[3];

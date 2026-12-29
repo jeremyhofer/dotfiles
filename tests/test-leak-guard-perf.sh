@@ -11,12 +11,13 @@
 set -eu
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 base=$(cd "$here/.." && pwd)
 # The fleet-decl under test is the one in this source tree, not whatever is deployed.
 _srcbin=$(mktemp -d "$_TMP/srcbin.XXXXXX")
-ln -sf "$base/private_dot_local/bin/executable_fleet-decl" "$_srcbin/fleet-decl"
+ln -sf "$base/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" "$_srcbin/fleet-decl"
 PATH="$_srcbin:$PATH"; export PATH
-guard="$base/private_dot_local/bin/executable_leak-guard"
+guard="$base/${SOURCE_DIR}private_dot_local/bin/executable_leak-guard"
 tmp=$(mktemp -d "$_TMP/test-leak-guard-perf.XXXXXX"); trap 'rm -rf "$tmp" "$_srcbin"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$tmp/.dotlocal"

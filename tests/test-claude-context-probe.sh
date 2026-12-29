@@ -9,8 +9,9 @@
 
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -u
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 
-PROBE="$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_claude-context-probe"
+PROBE="$(cd "$(dirname "$0")/.." && pwd)/${SOURCE_DIR}private_dot_local/bin/executable_claude-context-probe"
 pass=0; fail=0
 has() { grep -q -- "$2" <<< "$1"; }
 ok()  { printf '  ok   %s\n' "$1"; pass=$((pass+1)); }

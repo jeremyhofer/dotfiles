@@ -7,8 +7,9 @@
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-TOOL="$here/../private_dot_local/bin/executable_ui-shot"
-HELPER="$here/../private_dot_local/share/ui-shot/capture.cjs"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+TOOL="$here/../${SOURCE_DIR}private_dot_local/bin/executable_ui-shot"
+HELPER="$here/../${SOURCE_DIR}private_dot_local/share/ui-shot/capture.cjs"
 d=$(mktemp -d "$_TMP/test-ui-shot.XXXXXX"); trap 'rm -rf "$d"' EXIT
 pass=0
 

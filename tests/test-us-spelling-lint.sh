@@ -10,7 +10,8 @@ set -eu
 . "$(dirname "$0")/git-isolate.sh"
 
 here=$(cd "$(dirname "$0")" && pwd)
-lint=${US_SPELLING_LINT_UNDER_TEST:-"$here/../private_dot_local/bin/executable_us-spelling-lint"}
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+lint=${US_SPELLING_LINT_UNDER_TEST:-"$here/../${SOURCE_DIR}private_dot_local/bin/executable_us-spelling-lint"}
 pass=0
 fail=0
 ok()  { pass=$((pass + 1)); echo "ok:   $1"; }

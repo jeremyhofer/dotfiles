@@ -12,7 +12,8 @@
 set -u
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-TOOL="$HERE/private_dot_local/bin/executable_git-clone-worktree"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+TOOL="$HERE/${SOURCE_DIR}private_dot_local/bin/executable_git-clone-worktree"
 
 pass=0; fail=0; skip=0
 ok()  { printf '  ok   %s\n' "$1"; pass=$((pass+1)); }

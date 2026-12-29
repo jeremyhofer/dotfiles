@@ -20,14 +20,15 @@
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 command -v python3 >/dev/null 2>&1 || { echo "test: python3 is required" >&2; exit 1; }
-lint=$here/private_dot_local/bin/executable_python39-lint
+lint=$here/${SOURCE_DIR}private_dot_local/bin/executable_python39-lint
 
 # The named exceptions: helpers that import tomllib as they load. The case script that starts each one
 # first asks python3 for its version, and reports SKIPPED below 3.11 (test-seam-probe-overlap.py,
 # test-seam-probe-deny-missing.py). An exception covers that one import: any other finding fails, and
 # so does an exception whose file no longer needs it.
-suite=private_dot_local/share/seam-probe/suites/shared-repo-seats
+suite=${SOURCE_DIR}private_dot_local/share/seam-probe/suites/shared-repo-seats
 except="$suite/overlap.py $suite/denymissing.py"
 
 if [ -n "${PY39_FILES:-}" ]; then
@@ -35,7 +36,7 @@ if [ -n "${PY39_FILES:-}" ]; then
 else
   # Both shebangs: a tool that must not resolve python3 through PATH names /usr/bin/python3.
   # Each `case` pattern below opens with "(": bash 3.2, the Mac's sh, else ends $( ) at its ")".
-  files=$(find "$here"/dot_* "$here"/private_* -name __pycache__ -prune -o -type f ! -name '*.tmpl' -print 2>/dev/null |
+  files=$(find "$here"/${SOURCE_DIR}dot_* "$here"/${SOURCE_DIR}private_* -name __pycache__ -prune -o -type f ! -name '*.tmpl' -print 2>/dev/null |
     while IFS= read -r f; do
       first=$(head -n 1 "$f" 2>/dev/null | LC_ALL=C tr -d '\000')
       case $first in

@@ -19,7 +19,8 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-lint="$here/../private_dot_local/bin/executable_register-lint"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+lint="$here/../${SOURCE_DIR}private_dot_local/bin/executable_register-lint"
 pass=0
 fail=0
 
@@ -901,7 +902,7 @@ rename_heading "$r" "ABC-01" "Done when"
 closed_entry "$r" "ABC-02" "2026-09-01" "It is finished.
 **Proof:** ran it."
 readme "$r" "$FLOOR"
-out=$(HANDING_OVER_WORK_FORMS="$here/../dot_config/handing-over-work/forms.json" run "$r")
+out=$(HANDING_OVER_WORK_FORMS="$here/../${SOURCE_DIR}dot_config/handing-over-work/forms.json" run "$r")
 assert_lacks "forms: the shipped list gives the names the skill page gives" "[" "$out"
 
 # Proof: a done entry closed on or after the floor needs a `**Proof:**` line with text after it.

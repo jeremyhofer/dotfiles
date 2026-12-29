@@ -7,7 +7,8 @@
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-TOOL="$here/../private_dot_local/bin/executable_alert-digest"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+TOOL="$here/../${SOURCE_DIR}private_dot_local/bin/executable_alert-digest"
 
 pass=0; fail=0
 ok() { printf '  ok    %s\n' "$1"; pass=$((pass+1)); }

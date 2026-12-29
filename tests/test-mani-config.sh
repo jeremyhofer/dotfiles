@@ -7,6 +7,7 @@
 set -eu
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 src=$(cd "$here/.." && pwd)
 command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not installed"; exit 0; }
 command -v zsh >/dev/null 2>&1 || { echo "SKIP: zsh not installed"; exit 0; }
@@ -32,7 +33,7 @@ done
 
 printf 'sourceDir = "%s"\n[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n' "$src" > "$tmp/c.toml"
 chezmoi --config "$tmp/c.toml" --source "$tmp/source" --persistent-state "$tmp/s.db" \
-  execute-template < "$src/dot_zshenv.tmpl" > "$tmp/zshenv"
+  execute-template < "$src/${SOURCE_DIR}dot_zshenv.tmpl" > "$tmp/zshenv"
 
 home=$tmp/home; mkdir -p "$home/Devel" "$tmp/elsewhere" "$tmp/local/sub"
 mani_config() {  # $1 = value to preset, or empty; prints MANI_CONFIG after sourcing the rendered file

@@ -4,13 +4,14 @@
 # configured hooks) switched off, so only the gate under test runs.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-tool="$here/../private_dot_local/bin/executable_install-test-gate"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+tool="$here/../${SOURCE_DIR}private_dot_local/bin/executable_install-test-gate"
 t=${TMPDIR:-/tmp}; t=${t%/}
 tmp=$(mktemp -d "$t/test-install-test-gate.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig"; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.name t; git config --global user.email t@t.invalid; git config --global commit.gpgsign false
 # The generated hook runs the suite under git-staged-run: the SOURCE copy, put on PATH.
-mkdir -p "$tmp/bin"; cp "$here/../private_dot_local/bin/executable_git-staged-run" "$tmp/bin/git-staged-run"
+mkdir -p "$tmp/bin"; cp "$here/../${SOURCE_DIR}private_dot_local/bin/executable_git-staged-run" "$tmp/bin/git-staged-run"
 PATH="$tmp/bin:$PATH"; export PATH
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); echo "ok:   $1"; }

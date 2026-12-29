@@ -17,8 +17,9 @@
 set -u
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-TOOL="${CLAUDE_TRUST_CHECK:-$HERE/private_dot_local/bin/executable_claude-trust-check}"
-DECL="$HERE/private_dot_local/bin/executable_fleet-decl"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+TOOL="${CLAUDE_TRUST_CHECK:-$HERE/${SOURCE_DIR}private_dot_local/bin/executable_claude-trust-check}"
+DECL="$HERE/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl"
 
 pass=0; fail=0
 ok()  { printf '  ok   %s\n' "$1"; pass=$((pass+1)); }

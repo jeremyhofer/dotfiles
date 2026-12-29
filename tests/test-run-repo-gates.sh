@@ -16,9 +16,10 @@
 set -u
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 base=$(cd "$here/.." && pwd)
-runner="$base/private_dot_local/bin/executable_run-repo-gates"
-guard="$base/private_dot_local/bin/executable_leak-guard"
+runner="$base/${SOURCE_DIR}private_dot_local/bin/executable_run-repo-gates"
+guard="$base/${SOURCE_DIR}private_dot_local/bin/executable_leak-guard"
 tmp=$(mktemp -d "$_TMP/test-run-repo-gates.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 # Shut out the caller's global git config: its configured hooks would otherwise answer for the
 # fixture repositories. Cases that need configured hooks set their own GIT_CONFIG_GLOBAL.
@@ -30,8 +31,8 @@ bad() { printf '  FAIL  %s\n     %s\n' "$1" "$2"; fails=$((fails+1)); }
 
 # The fleet-decl under test is the SOURCE copy, never a deployed one (which can predate it).
 mkdir -p "$tmp/srcbin"
-[ -f "$base/private_dot_local/bin/executable_fleet-decl" ] || { bad "fleet-decl source" "missing under $base"; exit 1; }
-ln -sf "$base/private_dot_local/bin/executable_fleet-decl" "$tmp/srcbin/fleet-decl"
+[ -f "$base/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" ] || { bad "fleet-decl source" "missing under $base"; exit 1; }
+ln -sf "$base/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" "$tmp/srcbin/fleet-decl"
 # fleet-decl reads the record with yq. A case below cuts PATH to the system directories plus this
 # one; yq is in /usr/bin on Linux but not on macOS (Homebrew), so it is linked here too.
 command -v yq >/dev/null 2>&1 && ln -sf "$(command -v yq)" "$tmp/srcbin/yq"
@@ -183,7 +184,7 @@ command -v yq >/dev/null 2>&1 && ln -sf "$(command -v yq)" "$tmp/yqonly/yq"
 (cd "$sp" && PATH="$tmp/yqonly:/usr/bin:/bin" sh "$tmp/lone/run-repo-gates" pre-commit </dev/null >"$tmp/out" 2>&1); rc=$?
 { [ $rc = 1 ] && grep -q 'fleet-decl is not installed' "$tmp/out"; } \
   && ok "no fleet-decl on PATH or beside it: refused (the control)" || bad "no fleet-decl not refused" "rc=$rc $(cat "$tmp/out")"
-ln -sf "$base/private_dot_local/bin/executable_fleet-decl" "$tmp/lone/fleet-decl"
+ln -sf "$base/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" "$tmp/lone/fleet-decl"
 (cd "$sp" && PATH="$tmp/yqonly:/usr/bin:/bin" sh "$tmp/lone/run-repo-gates" pre-commit </dev/null >"$tmp/out" 2>&1); rc=$?
 { ! grep -q 'fleet-decl is not installed' "$tmp/out" && grep -q 'git-staged-run is not installed' "$tmp/out"; } \
   && ok "fleet-decl beside the runner, not on PATH: found, and the runner goes on to its next check" || bad "sibling fleet-decl not found" "rc=$rc $(cat "$tmp/out")"
@@ -293,7 +294,7 @@ FLEET_RECORD="$tmp/mani.yaml"
 mkdir -p "$tmp/noyq" "$tmp/wrongyq"
 for t in sh git dirname basename head tr; do ln -sf "$(command -v "$t")" "$tmp/noyq/$t"; done
 ln -sf "$(python3 -c 'import sys; print(sys.executable)')" "$tmp/noyq/python3"
-ln -sf "$base/private_dot_local/bin/executable_fleet-decl" "$tmp/noyq/fleet-decl"
+ln -sf "$base/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" "$tmp/noyq/fleet-decl"
 printf '#!/bin/sh\n[ "$1" = --version ] && { echo "yq 3.4.0"; exit 0; }\nexit 2\n' > "$tmp/wrongyq/yq"; chmod +x "$tmp/wrongyq/yq"
 yqrun() { rm -f "$o/ran"; (cd "$o" && PATH="$1" sh "$runner" commit-msg msg </dev/null >"$tmp/out" 2>&1); rc=$?; }
 yqrun "$tmp/noyq:$tmp/yqonly"
@@ -355,7 +356,7 @@ rm -f "$gh/.git/hooks/pre-commit"
 mkrepo work/ours
 
 echo "== the shipped configured-hook entries"
-shipped="$base/dot_gitconfig"
+shipped="$base/${SOURCE_DIR}dot_gitconfig"
 for e in pre-commit commit-msg pre-push; do
   want="\"\$HOME/.local/bin/hook-launcher\" \"\$HOME/.local/bin/leak-guard\" $e"
   got=$(git config --file "$shipped" --get "hook.publish-guard-$e.command")
@@ -387,9 +388,9 @@ case "$(git --version)" in
     # gitconfig, which would pull in its other hooks).
     fh="$tmp/home"; mkdir -p "$fh/.dotlocal" "$fh/.local/bin" "$tmp/nohooks"
     cp "$guard"  "$fh/.local/bin/leak-guard"
-    cp "$base/private_dot_local/bin/executable_hook-launcher" "$fh/.local/bin/hook-launcher"
+    cp "$base/${SOURCE_DIR}private_dot_local/bin/executable_hook-launcher" "$fh/.local/bin/hook-launcher"
     cp "$runner" "$fh/.local/bin/run-repo-gates"
-    cp "$base/private_dot_local/bin/executable_git-staged-run" "$fh/.local/bin/git-staged-run"
+    cp "$base/${SOURCE_DIR}private_dot_local/bin/executable_git-staged-run" "$fh/.local/bin/git-staged-run"
     printf '\\b(ZZP|ZZQ)(-ADR)?-[0-9]+\n' > "$fh/.dotlocal/git-leak-markers"
     printf 'hush-term\n' > "$fh/.dotlocal/git-leak-sensitive"
     printf 'probe-marker=ZZP-9999\n' > "$fh/.dotlocal/git-leak-policy"

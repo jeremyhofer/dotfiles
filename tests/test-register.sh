@@ -10,7 +10,8 @@ _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-reg="${REGISTER_BIN:-$here/../private_dot_local/bin/executable_register}"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+reg="${REGISTER_BIN:-$here/../${SOURCE_DIR}private_dot_local/bin/executable_register}"
 pass=0
 fail=0
 ok()  { pass=$((pass + 1)); echo "ok:   $1"; }
@@ -339,7 +340,7 @@ rentry REL-18 active "Names other registers" "relates:
 supersedes: GAP-9"
 if command -v yq >/dev/null 2>&1 && yq --version 2>&1 | grep -q mikefarah; then
   mkdir -p "$tmp/bin" "$tmp/devel/foo/docs/register" "$tmp/devel/alpha/docs/register"
-  cp "$here/../private_dot_local/bin/executable_fleet-decl" "$tmp/bin/fleet-decl"; chmod +x "$tmp/bin/fleet-decl"
+  cp "$here/../${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" "$tmp/bin/fleet-decl"; chmod +x "$tmp/bin/fleet-decl"
   printf 'projects:\n  foo:\n    leakPrefix: FOO\n    leakPolicy: private\n    path: foo\n  alpha:\n    leakPrefix: "ALPHA, OLDA"\n    leakPolicy: private\n    path: alpha\n' > "$tmp/mani.yaml"
   rentry ALPHA-0007 done "Renamed entry" "" "Body." "$tmp/devel/alpha/docs/register"
   rentry ALPHA-0009 done "Other number" "" "Body." "$tmp/devel/alpha/docs/register"

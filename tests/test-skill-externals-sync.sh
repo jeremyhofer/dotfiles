@@ -3,7 +3,8 @@
 # Everything runs against local repositories and a temporary HOME; no network.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-tool=${SKILL_EXT_TOOL:-"$here/../private_dot_local/bin/executable_skill-externals-sync"}
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+tool=${SKILL_EXT_TOOL:-"$here/../${SOURCE_DIR}private_dot_local/bin/executable_skill-externals-sync"}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-skill-ext.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 pass=0; failn=0

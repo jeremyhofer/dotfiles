@@ -12,11 +12,12 @@
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 command -v bash >/dev/null 2>&1 || { echo "test: bash is required" >&2; exit 1; }
 
 checked=0
 bad=0
-for f in "$here"/setup/* "$here"/tests/*.sh "$here"/private_dot_local/bin/executable_*; do
+for f in "$here"/setup/* "$here"/tests/*.sh "$here"/${SOURCE_DIR}private_dot_local/bin/executable_*; do
   [ -f "$f" ] || continue
   case "$f" in *.tmpl) continue ;; esac
   first=$(head -n 1 "$f")

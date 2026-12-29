@@ -19,8 +19,9 @@
 set -u
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 base=$(cd "$here/.." && pwd)
-doctor="$base/private_dot_local/bin/executable_hook-doctor"
+doctor="$base/${SOURCE_DIR}private_dot_local/bin/executable_hook-doctor"
 tmp=$(mktemp -d "$_TMP/test-hook-doctor.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 # Resolved, because git and the tool report resolved paths and this suite compares against them:
 # on macOS $TMPDIR is under /var, a symlink to /private/var.
@@ -41,7 +42,7 @@ git_q() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.email=t@
 
 # fleet-decl is the SOURCE copy, never a deployed one (which can predate it).
 mkdir -p "$tmp/srcbin"
-ln -sf "$base/private_dot_local/bin/executable_fleet-decl" "$tmp/srcbin/fleet-decl"
+ln -sf "$base/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" "$tmp/srcbin/fleet-decl"
 PATH="$tmp/srcbin:$PATH"; export PATH
 command -v codespell >/dev/null 2>&1 || { bad "codespell on PATH" "typo-lint refuses every commit without it"; exit 1; }
 command -v gitleaks >/dev/null 2>&1 || { bad "gitleaks on PATH" "git-secret-scan refuses every commit without it"; exit 1; }
@@ -49,19 +50,19 @@ command -v gitleaks >/dev/null 2>&1 || { bad "gitleaks on PATH" "git-secret-scan
 # --- fixtures -------------------------------------------------------------------------------------
 fh="$tmp/home"; mkdir -p "$fh/.dotlocal" "$fh/.local/bin" "$fh/.config/gitleaks"
 for s in leak-guard run-repo-gates git-secret-scan hook-launcher git-large-files typo-lint git-lockfile-lint; do
-  cp "$base/private_dot_local/bin/executable_$s" "$fh/.local/bin/$s"; chmod +x "$fh/.local/bin/$s"
+  cp "$base/${SOURCE_DIR}private_dot_local/bin/executable_$s" "$fh/.local/bin/$s"; chmod +x "$fh/.local/bin/$s"
 done
-[ -r "$base/dot_config/gitleaks/floor.toml" ] || { bad "the secret scan's floor config" "missing at $base/dot_config/gitleaks/floor.toml"; exit 1; }
-cp "$base/dot_config/gitleaks/floor.toml" "$fh/.config/gitleaks/floor.toml"
+[ -r "$base/${SOURCE_DIR}dot_config/gitleaks/floor.toml" ] || { bad "the secret scan's floor config" "missing at $base/${SOURCE_DIR}dot_config/gitleaks/floor.toml"; exit 1; }
+cp "$base/${SOURCE_DIR}dot_config/gitleaks/floor.toml" "$fh/.config/gitleaks/floor.toml"
 printf '\\b(ZZP|ZZQ|ZZR)(-ADR)?-[0-9]+\n' > "$fh/.dotlocal/git-leak-markers"
 printf 'hush-term|corp-secret\n' > "$fh/.dotlocal/git-leak-sensitive"
 printf 'private-url=private-host\\.example\nprobe-marker=ZZP-9999\n' > "$fh/.dotlocal/git-leak-policy"
 # Global configs rebuilt from the SHIPPED entries (not the whole base gitconfig, which would pull in
 # its other hooks): the guard + runner entries, and separately the secret scan's.
 : > "$tmp/gcfg"
-git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(publish-guard|repo-gates)-' > "$tmp/shipped-guard"
-git config --file "$base/dot_gitconfig" --get-regexp '^hook\.secret-scan\.' > "$tmp/shipped-scan"
-git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(large-files|typo-lint|lockfile-lint)-pre-commit\.' > "$tmp/shipped-gates"
+git config --file "$base/${SOURCE_DIR}dot_gitconfig" --get-regexp '^hook\.(publish-guard|repo-gates)-' > "$tmp/shipped-guard"
+git config --file "$base/${SOURCE_DIR}dot_gitconfig" --get-regexp '^hook\.secret-scan\.' > "$tmp/shipped-scan"
+git config --file "$base/${SOURCE_DIR}dot_gitconfig" --get-regexp '^hook\.(large-files|typo-lint|lockfile-lint)-pre-commit\.' > "$tmp/shipped-gates"
 [ "$(wc -l < "$tmp/shipped-guard" | tr -d ' ')" = 13 ] && [ "$(wc -l < "$tmp/shipped-scan" | tr -d ' ')" = 3 ] \
   || { bad "shipped hook entries" "guard: $(cat "$tmp/shipped-guard") / scan: $(cat "$tmp/shipped-scan")"; exit 1; }
 [ "$(wc -l < "$tmp/shipped-gates" | tr -d ' ')" = 6 ] \

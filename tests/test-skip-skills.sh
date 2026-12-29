@@ -7,6 +7,7 @@
 set -eu
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 src=$(cd "$here/.." && pwd)
 command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not installed"; exit 0; }
 tmp=$(mktemp -d "$_TMP/test-skip-skills.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -16,7 +17,7 @@ python3 "$here/source_copy.py" test-skip-skills.sh "$src" "$tmp/source" || { ech
 render() {  # $1 = TOML data lines for a throwaway config, $2 = domain; renders the source's .chezmoiignore
   printf 'sourceDir = "%s"\n[data]\n    domain = "%s"\n    overlayRepo = ""\n    dpi = "120"\n%s\n' "$src" "${2:-personal}" "$1" > "$tmp/c.toml"
   chezmoi --config "$tmp/c.toml" --source "$tmp/source" --persistent-state "$tmp/s.db" \
-    execute-template < "$src/.chezmoiignore"
+    execute-template < "$src/${SOURCE_DIR}.chezmoiignore"
 }
 
 out=$(render '    skipSkills = ["tuicr-code-review", "seo"]')
@@ -87,11 +88,11 @@ done
 # Regenerating the config keeps the value (and an unset value stays empty).
 printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    skipSkills = ["seo"]\n' > "$tmp/old.toml"
 cfg=$(chezmoi --config "$tmp/old.toml" --source "$tmp/source" --persistent-state "$tmp/s.db" \
-  execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl")
+  execute-template --init --no-tty < "$src/${SOURCE_DIR}.chezmoi.toml.tmpl")
 printf '%s\n' "$cfg" | grep -q 'skipSkills = \["seo"\]' || { echo "FAIL: init dropped skipSkills; got:"; echo "$cfg"; exit 1; }
 printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n' > "$tmp/old.toml"
 cfg=$(chezmoi --config "$tmp/old.toml" --source "$tmp/source" --persistent-state "$tmp/s.db" \
-  execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl")
+  execute-template --init --no-tty < "$src/${SOURCE_DIR}.chezmoi.toml.tmpl")
 printf '%s\n' "$cfg" | grep -q 'skipSkills = \[\]' || { echo "FAIL: init did not write an empty skipSkills; got:"; echo "$cfg"; exit 1; }
 
 # The per-machine switches: an old config without them gets each default written out; one that sets
@@ -102,7 +103,7 @@ for kv in 'claudeHooks = true' 'alacrittyConfig = true' 'imageBump = true' 'devT
 done
 printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    alacrittyConfig = false\n    imageBump = false\n    devTls = true\n    machineSnapshot = true\n    toolchainFloor = true\n    nightlyAudit = true\n    trustCheck = false\n    installFoundation = false\n    sopsSecrets = false\n    slowSuiteCheck = false\n' > "$tmp/old.toml"
 cfg=$(chezmoi --config "$tmp/old.toml" --source "$tmp/source" --persistent-state "$tmp/s.db" \
-  execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl")
+  execute-template --init --no-tty < "$src/${SOURCE_DIR}.chezmoi.toml.tmpl")
 for kv in 'alacrittyConfig = false' 'imageBump = false' 'devTls = true' 'machineSnapshot = true' \
           'toolchainFloor = true' 'nightlyAudit = true' 'trustCheck = false' 'installFoundation = false' 'sopsSecrets = false' 'slowSuiteCheck = false'; do
   printf '%s\n' "$cfg" | grep -qx "    $kv" || { echo "FAIL: init did not keep $kv; got:"; echo "$cfg"; exit 1; }

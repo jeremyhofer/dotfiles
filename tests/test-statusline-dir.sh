@@ -7,7 +7,8 @@
 # stops identifying anything.
 set -u
 HERE=${0:A:h}
-LINE="$HERE/../dot_claude/statusline-command.sh"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+LINE="$HERE/../${SOURCE_DIR}dot_claude/statusline-command.sh"
 [[ -f "$LINE" ]] || { print "FAIL: statusline not found at $LINE"; exit 1 }
 
 fail=0

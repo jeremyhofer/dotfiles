@@ -8,10 +8,11 @@
 # Run: bash ~/.local/share/chezmoi/tests/test-git-snapshot.sh
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -uo pipefail
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 # No machine-global git config, so none of its commit hooks fire in the scratch repositories.
 . "$(dirname "$0")/git-isolate.sh"
 
-SNAP="$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_git-snapshot"
+SNAP="$(cd "$(dirname "$0")/.." && pwd)/${SOURCE_DIR}private_dot_local/bin/executable_git-snapshot"
 
 # Isolate the state dir the tool archives into. Without this the suite wrote untracked-file
 # archives into the REAL $HOME/.local/state/git-snapshot of whoever ran it -- a test mutating the

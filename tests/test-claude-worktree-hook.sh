@@ -14,9 +14,10 @@
 # Run: sh tests/test-claude-worktree-hook.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 . "$here/git-isolate.sh"
 unset CLAUDE_PROJECT_DIR   # a suite run from inside a session must not read that session's project
-HOOK="$here/../private_dot_local/bin/executable_claude-worktree-hook"
+HOOK="$here/../${SOURCE_DIR}private_dot_local/bin/executable_claude-worktree-hook"
 [ -x "$HOOK" ] || { echo "FAIL: $HOOK is missing or not executable"; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not present"; exit 0; }
 

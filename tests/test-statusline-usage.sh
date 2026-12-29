@@ -7,7 +7,8 @@
 # absent, which hides the only limit still in force.
 set -u
 HERE=${0:A:h}
-LINE="$HERE/../dot_claude/statusline-command.sh"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+LINE="$HERE/../${SOURCE_DIR}dot_claude/statusline-command.sh"
 [[ -f "$LINE" ]] || { print "FAIL: statusline not found at $LINE"; exit 1 }
 
 fail=0
@@ -74,7 +75,7 @@ rcheck 'R  n/a · CACHE'             'unrecognized model renders n/a in either f
 rcheck 'R  n/a · CACHE'             'no token figure renders n/a' 'Opus 5' '' null
 
 # --- usage override mark: drives the real helper against the real override reader ---------------
-TOOL_OVERRIDE="$HERE/../private_dot_local/bin/executable_claude-usage-override"
+TOOL_OVERRIDE="$HERE/../${SOURCE_DIR}private_dot_local/bin/executable_claude-usage-override"
 OV_TMP=$(mktemp -d "${TMPDIR:-/tmp}/test-statusline-override.XXXXXX")
 trap 'rm -rf "$OV_TMP"' EXIT
 mark() {  # mark [reader] -> the mark, plain text

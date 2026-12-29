@@ -6,7 +6,8 @@ set -eu
 # textually against one a tool reports back normalized. Strip it once, here.
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
-sc="$here/../private_dot_local/bin/executable_spell-capture"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+sc="$here/../${SOURCE_DIR}private_dot_local/bin/executable_spell-capture"
 [ -f "$sc" ] || { echo "FAIL: base does not ship spell-capture"; exit 1; }
 tmp=$(mktemp -d "$_TMP/test-spell-capture.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 # Fake HOME with no overlay config -> must no-op cleanly (exit 0).

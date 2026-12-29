@@ -18,6 +18,7 @@ set -eu
 # textually against one a tool reports back normalized. Strip it once, here.
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 base=$(cd "$here/.." && pwd)
 
 # THE fleet-decl UNDER TEST IS THE ONE IN THIS SOURCE TREE, not whatever is deployed.
@@ -27,12 +28,12 @@ base=$(cd "$here/.." && pwd)
 # code against a deployed dependency reports on a combination that exists on no machine. A
 # fixture-local PATH entry pointing at the source copy removes the possibility.
 _srcbin=$(mktemp -d "$_TMP/srcbin.XXXXXX")
-_fd="$base/private_dot_local/bin/executable_fleet-decl"
+_fd="$base/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl"
 [ -f "$_fd" ] || { echo "FAIL: fleet-decl source not found at $_fd"; exit 1; }
 ln -sf "$_fd" "$_srcbin/fleet-decl"
 PATH="$_srcbin:$PATH"; export PATH
-guard="$base/private_dot_local/bin/executable_leak-guard"
-runner="$base/private_dot_local/bin/executable_run-repo-gates"
+guard="$base/${SOURCE_DIR}private_dot_local/bin/executable_leak-guard"
+runner="$base/${SOURCE_DIR}private_dot_local/bin/executable_run-repo-gates"
 [ -f "$guard" ] && [ -f "$runner" ] || { echo "FAIL: guard or runner source missing under $base"; exit 1; }
 tmp=$(mktemp -d "$_TMP/test-leak-guard.XXXXXX"); trap 'rm -rf "$tmp" "$_srcbin"' EXIT
 # Shut out the caller's global git config: its configured hooks would otherwise answer for the
@@ -481,10 +482,10 @@ grep -qF "is missing" "$cout" || { echo "FAIL: absent markers file refusal does 
 mkdir -p "$tmp/.local/bin"
 cp "$guard"  "$tmp/.local/bin/leak-guard"
 cp "$runner" "$tmp/.local/bin/run-repo-gates"
-cp "$base/private_dot_local/bin/executable_hook-launcher" "$tmp/.local/bin/hook-launcher"   # the shipped guard entries run through it
-cp "$base/private_dot_local/bin/executable_git-staged-run" "$tmp/.local/bin/git-staged-run"   # deployed beside the runner
+cp "$base/${SOURCE_DIR}private_dot_local/bin/executable_hook-launcher" "$tmp/.local/bin/hook-launcher"   # the shipped guard entries run through it
+cp "$base/${SOURCE_DIR}private_dot_local/bin/executable_git-staged-run" "$tmp/.local/bin/git-staged-run"   # deployed beside the runner
 : > "$tmp/gcfg"
-git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(publish-guard|repo-gates)-' > "$tmp/shipped-hooks"
+git config --file "$base/${SOURCE_DIR}dot_gitconfig" --get-regexp '^hook\.(publish-guard|repo-gates)-' > "$tmp/shipped-hooks"
 [ "$(wc -l < "$tmp/shipped-hooks" | tr -d ' ')" = 13 ] || { echo "FAIL: expected 13 shipped hook lines (6 entries x command+event, and pre-commit's second event), got: $(cat "$tmp/shipped-hooks")"; exit 1; }
 while IFS= read -r line; do
   git config --file "$tmp/gcfg" --add "${line%% *}" "${line#* }"
@@ -820,7 +821,7 @@ grep -q -- '^-E \^private-url=' "$tmp/policy.log" \
 #      on PATH the guard puts its own directory in front; a `git` there must then answer, as it did
 #      when every launch searched PATH afresh. A logging git beside a copy of the guard shows it.
 _gd="$tmp/guard-dir"; mkdir -p "$_gd"
-cp "$guard" "$_gd/leak-guard"; ln -sf "$base/private_dot_local/bin/executable_fleet-decl" "$_gd/fleet-decl"
+cp "$guard" "$_gd/leak-guard"; ln -sf "$base/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" "$_gd/fleet-decl"
 _realgit=$(command -v git)
 cat > "$_gd/git" <<GITSHIM
 #!/bin/sh

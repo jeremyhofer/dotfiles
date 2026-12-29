@@ -11,7 +11,8 @@
 set -eu
 [ "$(uname -s)" = Darwin ] || { echo "skip: not macOS"; exit 0; }
 here=$(cd "$(dirname "$0")" && pwd)
-ms=${MACHINE_SNAPSHOT_BIN:-$here/../private_dot_local/bin/executable_machine-snapshot}
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+ms=${MACHINE_SNAPSHOT_BIN:-$here/../${SOURCE_DIR}private_dot_local/bin/executable_machine-snapshot}
 py=${PYTHON:-/usr/bin/python3}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-ms-darwin.XXXXXX")
 # Stops, and waits for, those of the pids named that are running jobs of this shell, so still its own

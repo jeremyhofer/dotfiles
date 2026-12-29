@@ -5,10 +5,11 @@
 
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -u
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 # No machine-global git config, so none of its commit hooks fire in the scratch repositories.
 . "$(dirname "$0")/git-isolate.sh"
 
-LINT="$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_context-lint"
+LINT="$(cd "$(dirname "$0")/.." && pwd)/${SOURCE_DIR}private_dot_local/bin/executable_context-lint"
 pass=0; fail=0
 ok()  { printf '  ok   %s\n' "$1"; pass=$((pass+1)); }
 bad() { printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; fail=$((fail+1)); }

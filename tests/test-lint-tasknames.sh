@@ -7,8 +7,9 @@
 set -eu
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
-tool="$here/../private_dot_local/bin/executable_lint-tasknames"
-skill_src="$here/../dot_claude/skills/naming-build-tasks/SKILL.md"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+tool="$here/../${SOURCE_DIR}private_dot_local/bin/executable_lint-tasknames"
+skill_src="$here/../${SOURCE_DIR}dot_claude/skills/naming-build-tasks/SKILL.md"
 tmp=$(mktemp -d "$_TMP/test-lint-tasknames.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not installed"; exit 0; }
 

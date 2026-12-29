@@ -11,9 +11,11 @@
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+SCRIPTS_DIR=$(python3 "$(dirname "$0")/source_dir.py" scripts)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 src=$(cd "$here/.." && pwd)
-tool="$here/../private_dot_local/bin/executable_wt-config-gen"
-decl="$here/../private_dot_local/bin/executable_fleet-decl"
+tool="$here/../${SOURCE_DIR}private_dot_local/bin/executable_wt-config-gen"
+decl="$here/../${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl"
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); echo "ok:   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL: $1 -> $2"; }
@@ -26,8 +28,8 @@ tmp=$(mktemp -d "$_TMP/test-wt-config-gen.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 # chezmoi's source holds only what the renderings below need, so this suite's inputs are those files
 # (its line in tests/coverage.map): the data, the one partial, and the two files the regeneration
 # trigger includes. It is not the live checkout, where a sandbox placeholder can vanish under chezmoi.
-(cd "$src" && for f in .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/worktrunk.worktree-dir \
-  dot_config/worktrunk/base.toml.tmpl private_dot_local/bin/executable_wt-config-gen; do
+(cd "$src" && for f in ${SOURCE_DIR}.chezmoidata.yaml ${SOURCE_DIR}.chezmoidata/* ${SOURCE_DIR}.chezmoitemplates/worktrunk.worktree-dir \
+  ${SOURCE_DIR}dot_config/worktrunk/base.toml.tmpl ${SOURCE_DIR}private_dot_local/bin/executable_wt-config-gen; do
   mkdir -p "$tmp/source/$(dirname "$f")" && cp "$src/$f" "$tmp/source/$f" || { echo "FAIL: cannot copy $f"; exit 1; }
 done) || exit 1
 mkdir -p "$tmp/bin"; cp "$decl" "$tmp/bin/fleet-decl"; chmod +x "$tmp/bin/fleet-decl"
@@ -185,7 +187,7 @@ base
 # worktree lists in .worktreeinclude, and only those; without a list the hook does nothing, silently.
 # Rendered with the flag off, as every machine has it until the flag is turned on there.
 real="$tmp/base-off.toml"
-render "$OFF" dot_config/worktrunk/base.toml.tmpl > "$real" 2>"$tmp/render.err" \
+render "$OFF" ${SOURCE_DIR}dot_config/worktrunk/base.toml.tmpl > "$real" 2>"$tmp/render.err" \
   || bad "the shipped base.toml.tmpl renders" "$(cat "$tmp/render.err")"
 rm -f "$tmp/frag.toml"; seed
 rc=$(PATH="$tmp/bin:$PATH" WT_GEN_BASE="$real" WT_GEN_FRAGMENT="$tmp/frag.toml" WT_GEN_OUT="$tmp/config.toml" \
@@ -236,9 +238,9 @@ c2="$tmp/c2"; mkdir -p "$c2"
 top() { grep '^worktree-path = ' "$1"; }
 base_line_off='worktree-path = "{% if repo_path is endingwith(\"/.git\") %}{{ repo_path }}/../{{ branch | sanitize }}{% else %}{{ repo_path }}/.worktrees/{{ branch | sanitize }}{% endif %}"'
 base_line_on='worktree-path = "{% if repo_path is endingwith(\"/.git\") %}{{ repo_path }}/../{{ branch | sanitize }}{% else %}{{ repo_path }}/.claude/worktrees/{{ branch | sanitize }}{% endif %}"'
-render "$ON" dot_config/worktrunk/base.toml.tmpl > "$tmp/base-on.toml" 2>"$tmp/render.err" \
+render "$ON" ${SOURCE_DIR}dot_config/worktrunk/base.toml.tmpl > "$tmp/base-on.toml" 2>"$tmp/render.err" \
   || bad "base.toml.tmpl renders with the flag on" "$(cat "$tmp/render.err")"
-render '' dot_config/worktrunk/base.toml.tmpl > "$tmp/base-unset.toml" 2>"$tmp/render.err" \
+render '' ${SOURCE_DIR}dot_config/worktrunk/base.toml.tmpl > "$tmp/base-unset.toml" 2>"$tmp/render.err" \
   || bad "base.toml.tmpl renders with no flag in the config" "$(cat "$tmp/render.err")"
 [ "$(top "$real")" = "$base_line_off" ] && ok "base.toml, flag off: the standard-clone default is .worktrees/, the bare sibling unchanged" \
   || bad "base.toml flag off" "$(top "$real")"
@@ -250,11 +252,11 @@ cmp -s "$real" "$tmp/base-unset.toml" && ok "base.toml, a config without the fla
   && ok "base.toml: the chezmoi directive and delimiters are gone from the rendered file" \
   || bad "rendered base.toml is clean" "$(grep -nE '\[%|%\]|chezmoi:template' "$real")"
 for v in "$OFF:.worktrees" "$ON:.claude/worktrees" ":.worktrees"; do
-  out=$(render "${v%%:*}" dot_config/worktrunk/worktree-dir.tmpl 2>&1); want=${v#*:}
-  [ "$out" = "$want" ] && [ "$(render "${v%%:*}" dot_config/worktrunk/worktree-dir.tmpl | wc -l | tr -d ' ')" = 1 ] \
+  out=$(render "${v%%:*}" ${SOURCE_DIR}dot_config/worktrunk/worktree-dir.tmpl 2>&1); want=${v#*:}
+  [ "$out" = "$want" ] && [ "$(render "${v%%:*}" ${SOURCE_DIR}dot_config/worktrunk/worktree-dir.tmpl | wc -l | tr -d ' ')" = 1 ] \
     && ok "worktree-dir renders one line, $want, for data '${v%%:*}'" || bad "worktree-dir for '${v%%:*}'" "$out"
 done
-trig=run_onchange_after_generate-worktrunk-config.sh.tmpl
+trig=${SCRIPTS_DIR}run_onchange_after_generate-worktrunk-config.sh.tmpl
 t_off=$(render "$OFF" "$trig" 2>&1); t_on=$(render "$ON" "$trig" 2>&1); t_unset=$(render '' "$trig" 2>&1)
 [ -n "$t_off" ] && [ "$t_off" != "$t_on" ] && ok "the regeneration trigger's text changes when the flag flips, so the apply re-runs wt-config-gen" \
   || bad "trigger differs on a flag flip" "$(printf '%s\n' "$t_off" | head -12)"
@@ -264,12 +266,12 @@ t_off=$(render "$OFF" "$trig" 2>&1); t_on=$(render "$ON" "$trig" 2>&1); t_unset=
 for v in true false; do
   printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    claudeWorktrees = %s\n' "$v" > "$tmp/old.toml"
   cfg=$(chezmoi --config "$tmp/old.toml" --source "$tmp/source" --persistent-state "$tmp/cz.db" \
-    execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl" 2>&1)
+    execute-template --init --no-tty < "$src/${SOURCE_DIR}.chezmoi.toml.tmpl" 2>&1)
   printf '%s\n' "$cfg" | grep -qx "    claudeWorktrees = $v" && ok "chezmoi init keeps claudeWorktrees = $v" || bad "init keeps $v" "$cfg"
 done
 printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n' > "$tmp/old.toml"
 cfg=$(chezmoi --config "$tmp/old.toml" --source "$tmp/source" --persistent-state "$tmp/cz.db" \
-  execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl" 2>&1)
+  execute-template --init --no-tty < "$src/${SOURCE_DIR}.chezmoi.toml.tmpl" 2>&1)
 printf '%s\n' "$cfg" | grep -qx '    claudeWorktrees = false' && ok "chezmoi init writes claudeWorktrees = false when it was never set" || bad "init default false" "$cfg"
 
 # 2f. END TO END WITH THE FLAG ON: the real worktrunk, the base rendered with the flag on and the

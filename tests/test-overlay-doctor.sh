@@ -7,6 +7,7 @@ set -eu
 # textually against one a tool reports back normalized. Strip it once, here.
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 script="$here/../setup/overlay-doctor"
 tmp=$(mktemp -d "$_TMP/test-overlay-doctor.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 # The manifest check reads a DEPLOYED record; point every case at a clean one so the suite never
@@ -18,7 +19,7 @@ FLEET_RECORD="$tmp/mani-clean.yaml"; export FLEET_RECORD
 # only what the doctor reads by name (fleet-decl, the gitignore defaults), each a declared input.
 BASE_SRC="$tmp/base-default"
 mkdir -p "$BASE_SRC/private_dot_local/bin" "$BASE_SRC/dot_config" "$BASE_SRC/overlay-skeleton"
-cp "$here/../private_dot_local/bin/executable_fleet-decl" "$BASE_SRC/private_dot_local/bin/"
+cp "$here/../${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" "$BASE_SRC/private_dot_local/bin/"
 cp "$here/../overlay-skeleton/dot_gitignore_global.example" "$BASE_SRC/overlay-skeleton/"
 export BASE_SRC
 # The doctor reads the machine's trustCheck switch from `chezmoi data`, which renders the REAL

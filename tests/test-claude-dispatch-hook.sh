@@ -12,7 +12,8 @@
 # run-all: serial (one case bounds the wall clock)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-HOOK="$here/../private_dot_local/bin/executable_claude-dispatch-hook"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+HOOK="$here/../${SOURCE_DIR}private_dot_local/bin/executable_claude-dispatch-hook"
 [ -x "$HOOK" ] || { echo "FAIL: $HOOK is missing or not executable"; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not present"; exit 0; }
 
@@ -348,7 +349,7 @@ for bad_names in '{"line": "Options"}' '{"line": 1, "open": "open", "settled": "
   out=$(critic_run "x" critic "$T/half.json"); expect "unusable names skip the check: $bad_names" allow "$out" $?
   out=$(runl "$T/half.json" "$(agent_payload critic opus Agent '' "$bad")" --order); expect "and leave the done-when check: $bad_names" deny "$out" $?
 done
-real="$here/../dot_config/handing-over-work/forms.json"
+real="$here/../${SOURCE_DIR}dot_config/handing-over-work/forms.json"
 out=$(critic_run "x" critic "$real"); expect "the repository's own list refuses an order with no Options line" deny "$out" $?
 out=$(critic_run "Options: open
 $lists" critic "$real"); expect "the repository's own list passes a right order" allow "$out" $?

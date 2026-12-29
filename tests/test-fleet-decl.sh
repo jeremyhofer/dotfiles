@@ -15,7 +15,8 @@ _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp
 set -u
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-TOOL="$HERE/private_dot_local/bin/executable_fleet-decl"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+TOOL="$HERE/${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl"
 
 pass=0; fail=0
 ok()  { printf '  ok   %s\n' "$1"; pass=$((pass+1)); }

@@ -12,8 +12,9 @@
 # tool is retired, which is exactly how the stale line got there.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-bin="$here/../private_dot_local/bin"
-doc="$here/../dot_claude/tooling.md"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+bin="$here/../${SOURCE_DIR}private_dot_local/bin"
+doc="$here/../${SOURCE_DIR}dot_claude/tooling.md"
 fails=0
 
 [ -f "$doc" ] || { printf '  FAIL  tooling.md missing\n'; exit 1; }

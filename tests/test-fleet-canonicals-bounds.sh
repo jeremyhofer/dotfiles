@@ -8,11 +8,12 @@
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 set -u
 HERE=${0:A:h}
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 . "$HERE/git-isolate.sh"
 _srcbin=$(mktemp -d "$_TMP/srcbin.XXXXXX")
-ln -sf "$HERE/../private_dot_local/bin/executable_fleet-decl" "$_srcbin/fleet-decl"
+ln -sf "$HERE/../${SOURCE_DIR}private_dot_local/bin/executable_fleet-decl" "$_srcbin/fleet-decl"
 PATH="$_srcbin:$PATH"; export PATH
-TOOL="$HERE/../private_dot_local/bin/executable_fleet-canonicals"
+TOOL="$HERE/../${SOURCE_DIR}private_dot_local/bin/executable_fleet-canonicals"
 [[ -f "$TOOL" ]] || { print "FAIL: tool not found at $TOOL"; exit 1 }
 TMPROOT=$(mktemp -d "$_TMP/test-fleet-canonicals-bounds.XXXXXX"); trap 'rm -rf "$TMPROOT" "$_srcbin"' EXIT
 # Nothing here reads the machine's own fleet state, config or record.

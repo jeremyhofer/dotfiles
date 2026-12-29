@@ -11,7 +11,8 @@
 set -u
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=${0:A:h}
-frag="$here/../.chezmoitemplates/zshrc.guard-check"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+frag="$here/../${SOURCE_DIR}.chezmoitemplates/zshrc.guard-check"
 tmp=$(mktemp -d "$_TMP/test-hd-chpwd.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 fails=0
 ok()  { printf '  ok    %s\n' "$1" }

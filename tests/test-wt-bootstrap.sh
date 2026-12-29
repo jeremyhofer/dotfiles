@@ -22,7 +22,8 @@ _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
-bs="$here/../private_dot_local/bin/executable_wt-bootstrap"
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+bs="$here/../${SOURCE_DIR}private_dot_local/bin/executable_wt-bootstrap"
 sh_bin=$(command -v sh)
 
 pass=0; fail=0

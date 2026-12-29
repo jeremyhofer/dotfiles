@@ -22,9 +22,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = ROOT / "private_dot_local/bin/executable_python39-lint"
+TOOL = ROOT / source_path("private_dot_local/bin/executable_python39-lint")
 
 
 def lint(*args, cwd=None):
@@ -298,7 +299,7 @@ def test_fstring_legal_forms_clean(tmp_path, name):
 
 
 def test_every_tool_the_repository_deploys_is_clean():
-    files = [str(f) for f in sorted((ROOT / "private_dot_local/bin").glob("executable_*"))
+    files = [str(f) for f in sorted((ROOT / source_path("private_dot_local/bin")).glob("executable_*"))
              if f.read_bytes()[:40].startswith((b"#!/usr/bin/env python3", b"#!/usr/bin/python3"))]
     files += [str(ROOT / "tests/apply-suites.py"), str(ROOT / "tests/seed-uv-cache.py"),
               str(ROOT / "setup/overlay-doctor"), str(ROOT / "setup/skill-page-check"),
@@ -309,7 +310,7 @@ def test_every_tool_the_repository_deploys_is_clean():
 
 # --- test-python39-syntax.sh: which files it hands over ------------------------------------------
 
-HELPERS = "private_dot_local/share/seam-probe/suites/shared-repo-seats/"
+HELPERS = source_path("private_dot_local/share/seam-probe/suites/shared-repo-seats/")
 
 
 @pytest.fixture
@@ -319,10 +320,11 @@ def tree(tmp_path):
     named = ("tests/apply-suites.py", "tests/seed-uv-cache.py", "tests/small_env.py", "setup/overlay-doctor",
              "setup/skill-page-check", "setup/external-pins")
     for rel, text in [(n, "x = 1\n") for n in named] + [
-            ("private_dot_local/bin/executable_python39-lint", TOOL.read_text()),
+            (source_path("private_dot_local/bin/executable_python39-lint"), TOOL.read_text()),
             ("tests/test-python39-syntax.sh", (ROOT / "tests/test-python39-syntax.sh").read_text()),
             (HELPERS + "overlap.py", "import tomllib\n"), (HELPERS + "denymissing.py", "import tomllib\n"),
-            ("private_dot_local/share/other/helper.py", "x = 1\n")]:
+            (source_path("private_dot_local/share/other/helper.py"), "x = 1\n"),
+            ("tests/source_dir.py", (ROOT / "tests/source_dir.py").read_text())]:
         (t / rel).parent.mkdir(parents=True, exist_ok=True)
         (t / rel).write_text(text)
     return t

@@ -12,8 +12,10 @@
 set -u
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
+SCRIPTS_DIR=$(python3 "$(dirname "$0")/source_dir.py" scripts)
+SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 base=$(cd "$here/.." && pwd)
-tpl="$base/run_onchange_install-git-hooks.sh.tmpl"
+tpl="$base/${SCRIPTS_DIR}run_onchange_install-git-hooks.sh.tmpl"
 tmp=$(mktemp -d "$_TMP/test-pre-commit-trigger.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 fails=0
 ok()  { printf '  ok    %s\n' "$1"; }
@@ -24,13 +26,13 @@ args=$(sed -n 's|^sh "\$src/private_dot_local/bin/executable_install-test-gate" 
 [ -n "$args" ] || { echo "FAIL: no install-test-gate invocation found in $tpl"; exit 1; }
 
 # The generated hook runs the suite under git-staged-run: the SOURCE copy, put on PATH.
-mkdir -p "$tmp/bin"; cp "$base/private_dot_local/bin/executable_git-staged-run" "$tmp/bin/git-staged-run"
+mkdir -p "$tmp/bin"; cp "$base/${SOURCE_DIR}private_dot_local/bin/executable_git-staged-run" "$tmp/bin/git-staged-run"
 PATH="$tmp/bin:$PATH"; export PATH
 
 r="$tmp/repo"; git init -q "$r"
 mkdir -p "$r/tests"; printf '#!/bin/sh\necho suite-ran; exit 1\n' > "$r/tests/run-all.sh"
 # shellcheck disable=SC2086 # $args is the template's own word list
-eval "sh \"$base/private_dot_local/bin/executable_install-test-gate\" \"\$r\" $args" >/dev/null \
+eval "sh \"$base/${SOURCE_DIR}private_dot_local/bin/executable_install-test-gate\" \"\$r\" $args" >/dev/null \
   || { echo "FAIL: the template's install-test-gate invocation did not install"; exit 1; }
 hook="$r/.git/hooks/pre-commit"
 try() { # <path> -> rc of the hook with only that path staged
