@@ -1,0 +1,638 @@
+#!/usr/bin/env python3
+"""go-back: take this machine back to the version of the dotfiles it had before an update.
+
+It runs from the copy that the catch-up section's save step puts in ~/dotfiles-before, and names that
+folder by its own: `python3 ~/dotfiles-before/go-back`. It looks first and changes nothing, keeps what
+a stop has to give back, puts both sources on the commits that apply-status.txt names, applies them,
+moves aside what only the newer version had, and puts the saved files back.
+
+A stop before an apply has written anything gives the machine back as it was. After that, run it again
+and it goes on from what it finds. It deletes nothing and overwrites no saved copy: each run keeps its
+copies in a numbered folder below ~/dotfiles-before/going-back*. The last line is the one that counts.
+Exit 0 gone back, 3 gone back with a script that still fails, 1 stopped.
+
+Standard library only, and Python 3.9 syntax: macOS's own python3 may run it."""
+import filecmp
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+HOME = Path(os.environ["HOME"])
+KEEP = Path(__file__).resolve().parent
+SOURCES = {}    # each layer's checkout, as its own chezmoi names it
+TOOLS = {"base": "chezmoi", "overlay": "chezmoi-overlay"}
+NAMES = {"base": "the base", "overlay": "the private layer"}
+# Scripts that stop an apply to protect something: never gone past.
+ON_PURPOSE = ("preserve-claude-md", "check-required-brew-tools")
+SCRIPT_FAILED = re.compile(r"(?m)^chezmoi: (\S+): exit status \d+")
+DOWNLOAD = re.compile(r'SHA256 mismatch|Get "https?://|dial tcp|no such host|i/o timeout|TLS handshake|\.cache/chezmoi')
+
+
+class Stop(Exception):
+    """WHAT failed, and what to DO. With no DO, the person changes nothing more and reports."""
+
+    def __init__(self, what, do=None):
+        super().__init__(what)
+        self.what, self.do = what, do
+
+
+def say(text):
+    try:
+        print(text, flush=True)
+    except OSError:     # the terminal is gone; the work that gives the machine back goes on
+        pass
+
+
+def same(a, b):
+    """Are A and B the same link, the same bytes, or folders that hold the same?"""
+    if a.is_symlink() or b.is_symlink():
+        return a.is_symlink() and b.is_symlink() and os.readlink(a) == os.readlink(b)
+    if a.is_dir() or b.is_dir():
+        if not (a.is_dir() and b.is_dir()):
+            return False
+        names = sorted(os.listdir(a))
+        return names == sorted(os.listdir(b)) and all(same(a / n, b / n) for n in names)
+    return a.is_file() and b.is_file() and filecmp.cmp(a, b, shallow=False)
+
+
+def copy(source, target):
+    """SOURCE, a file, link or folder, to TARGET, which isn't there; then see that it is the same."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_symlink():
+        os.symlink(os.readlink(source), target)
+    elif source.is_dir():
+        shutil.copytree(source, target, symlinks=True)
+    else:
+        shutil.copy2(source, target)
+    if not same(source, target):
+        raise Stop("the copy of %s differs from it" % source)
+
+
+def fresh(folder, name):
+    """A path below FOLDER that nothing has yet: NAME, else NAME.2 and so on."""
+    path, n = folder / name, 1
+    while os.path.lexists(path):
+        n += 1
+        path = folder / ("%s.%d" % (name, n))
+    return path
+
+
+class GoingBack:
+    def __init__(self):
+        self.step, self.folder, self.rec = "look", None, {}
+        self.child, self.interrupted, self.still, self.giving = None, False, [], False
+        path = os.environ.get("PATH", "").split(os.pathsep)
+        more = [str(HOME / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+        at = path.index("/usr/bin") if "/usr/bin" in path else len(path)
+        path[at:at] = [p for p in more if p not in path and os.path.isdir(p)]
+        os.environ["PATH"] = os.pathsep.join(path)
+
+    # --- commands ----------------------------------------------------------------------------------
+
+    def signalled(self, number, _frame):
+        self.interrupted = True
+        if self.child and not self.giving:
+            self.child.send_signal(number)
+
+    def run(self, args, stream=False):
+        """(exit code, output, errors). With STREAM the output and errors are one, and are shown."""
+        try:
+            child = subprocess.Popen(args, stdout=subprocess.PIPE, errors="replace", universal_newlines=True,
+                                     stderr=subprocess.STDOUT if stream else subprocess.PIPE,
+                                     start_new_session=self.giving)
+        except OSError as e:
+            raise Stop("%s could not be started (%s)" % (args[0], e.strerror), "Mend that, and run this again")
+        self.child = child
+        if not stream:
+            out, err = child.communicate()
+        else:
+            lines = []
+
+            def read():
+                for line in child.stdout:
+                    lines.append(line)
+                    say("    " + line.rstrip("\n"))
+
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            child.wait()
+            reader.join(10)     # a process that a script left behind may hold the pipe open
+            out, err = "".join(lines), ""
+        self.child = None
+        return child.returncode, out, err
+
+    def must(self, args, what, do=None):
+        code, out, err = self.run(args)
+        self.check_interrupt()
+        if code:
+            say(err.rstrip())
+            raise Stop(what, do)
+        return out
+
+    def check_interrupt(self):
+        if self.interrupted and not self.giving:
+            self.interrupted = False
+            raise Stop("it was interrupted", "Run this again")
+
+    def git(self, layer, *args):
+        return self.run(["git", "-C", str(SOURCES[layer]), *args])
+
+    def git_out(self, layer, *args):
+        return self.must(["git", "-C", str(SOURCES[layer]), *args],
+                         "git %s failed in %s" % (args[0], NAMES[layer]), "Mend what Git says, and run this again").strip()
+
+    def branch(self, layer):
+        return self.git(layer, "symbolic-ref", "-q", "--short", "HEAD")[1].strip()
+
+    def status(self, layer, *args):
+        code, out, err = self.run([TOOLS[layer], "status", *args])
+        self.check_interrupt()
+        if code:
+            say(err.rstrip())
+            if DOWNLOAD.search(err):
+                raise Stop("a download failed while chezmoi status read %s" % NAMES[layer],
+                           "Run this again once that server can be reached")
+            raise Stop("chezmoi status failed for %s" % NAMES[layer])
+        return out
+
+    def managed(self, layer):
+        what = "chezmoi managed failed for %s" % NAMES[layer]
+        found = self.must([TOOLS[layer], "managed", "--include=files,symlinks"], what).splitlines()
+        if not found:
+            raise Stop("chezmoi managed listed nothing for %s" % NAMES[layer])
+        return found
+
+    def scripts(self, layer):
+        """The records chezmoi holds of the layer's scripts that run on each change."""
+        what = "chezmoi's script records of %s could not be read" % NAMES[layer]
+        out = self.must([TOOLS[layer], "state", "get-bucket", "--bucket=entryState"], what)
+        return {k: v for k, v in json.loads(out or "{}").items() if v.get("type") == "script"}
+
+    # --- the record ----------------------------------------------------------------------------------
+
+    def write(self, **values):
+        self.rec.update(values)
+        new = self.folder / "record.json.new"
+        new.write_text(json.dumps(self.rec, indent=1))
+        os.replace(new, self.folder / "record.json")
+
+    def load(self):
+        """The newest run's folder and record, where there is one."""
+        found = sorted(KEEP.glob("going-back*/record.json"),
+                       key=lambda p: int(p.parent.name.partition(".")[2] or 1))
+        if not found:
+            return
+        try:
+            self.folder, self.rec = found[-1].parent, json.loads(found[-1].read_text())
+        except (OSError, ValueError):
+            self.rec = {"stage": "unreadable"}
+            raise Stop("the record %s can't be read" % found[-1])
+
+    # --- step 1: look, and change nothing -------------------------------------------------------------
+
+    def saved_names(self):
+        """What the save step listed, once the archive is seen to hold each."""
+        for name in ("list", "files.tar", "apply-status.txt"):
+            if not os.access(KEEP / name, os.R_OK):
+                raise Stop("%s is not in %s, or can't be read" % (name, KEEP), "Don't go on; report it")
+        members = self.must(["tar", "-tf", str(KEEP / "files.tar")], "files.tar can't be read", "Don't go on; report it")
+        members = [m.rstrip("/") for m in members.splitlines()]
+        names = (KEEP / "list").read_text().splitlines()
+        for name in names:
+            if name not in members and not any(m.startswith(name + "/") for m in members):
+                raise Stop("files.tar doesn't hold %s, which list names" % name, "Don't go on; report it")
+        return names
+
+    def saved_heads(self):
+        heads, layer = {}, None
+        for line in (KEEP / "apply-status.txt").read_text().splitlines():
+            start = re.match(r"(base|overlay)\s", line)
+            layer = start.group(1) if start else layer
+            head = re.match(r"\s+deployed head (\S+) at", line)
+            if head and layer:
+                heads[layer] = re.sub(r"-dirty$", "", head.group(1))
+        if "base" not in heads:
+            raise Stop("apply-status.txt names no deployed head for the base", "Don't go on; report it")
+        return heads
+
+    def layers(self, heads):
+        has = bool(shutil.which("chezmoi-overlay")) and self.run(["chezmoi-overlay", "source-path"])[0] == 0
+        if has != ("overlay" in heads):
+            raise Stop("apply-status.txt %s a private layer, and chezmoi-overlay %s one on this machine"
+                       % (("names", "finds no") if not has else ("names no commit for", "finds")), "Don't go on; report it")
+        return ["base", "overlay"] if has else ["base"]
+
+    def clean(self, layer):
+        if self.git_out(layer, "status", "--porcelain", "--untracked-files=normal"):
+            raise Stop("%s has uncommitted changes in %s" % (NAMES[layer], SOURCES[layer]),
+                       "Commit them on a branch of their own, and run this again")
+
+    def has(self, commit, path):
+        return self.git("base", "cat-file", "-e", "%s:%s" % (commit, path))[0] == 0
+
+    def nested_data(self, old):
+        """chezmoi data below the source root that the old base's tests would refuse, once switched."""
+        base = SOURCES["base"]
+        root = self.git_out("base", "show", old + ":.chezmoiroot") if self.has(old, ".chezmoiroot") else ""
+        tracked = set(self.git_out("base", "ls-files", "-z").split("\0"))
+        drop_home = not self.has(old, "home")
+        found = []
+        for folder, dirs, files in os.walk(base / root):
+            here = Path(folder)
+            dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules")
+                             and not (drop_home and here == base and d == "home"))
+            top, names = here, [f for f in files if f.startswith(".chezmoidata.")]
+            if here.name == ".chezmoidata":
+                top, names = here.parent, files
+            if top == base / root:
+                continue
+            for name in sorted(names):
+                file = here / name
+                if file.relative_to(base).as_posix() in tracked:
+                    continue
+                twin = self.git("base", "show", "%s:%s" % (old, (Path(root) / file.relative_to(top)).as_posix()))
+                if twin[0] or twin[1] != file.read_text(errors="replace"):
+                    found.append(file.relative_to(base).as_posix())
+        if found:
+            raise Stop("the old version's tests would refuse chezmoi data below the source: %s" % ", ".join(found),
+                       "Move the folder that holds it out of the checkout, keeping it whole, and run this again")
+
+    def look(self):
+        say("Look: the saved files, both checkouts and the tools. Nothing changes.")
+        for tool in ("git", "tar", "chezmoi"):
+            if not shutil.which(tool):
+                raise Stop("%s is not on PATH" % tool, "Install it, and run this again")
+        self.saved_names()
+        heads = self.saved_heads()
+        layers = self.layers(heads)
+        ids, now = {}, {}
+        for layer in layers:
+            top = self.must([TOOLS[layer], "git", "--", "rev-parse", "--show-toplevel"],
+                            "git could not name the checkout of %s" % NAMES[layer], "Mend what it says, and run this again")
+            SOURCES[layer] = Path(top.strip())
+            code, out, _ = self.git(layer, "rev-parse", "--verify", "--quiet", heads[layer] + "^{commit}")
+            if code:
+                raise Stop("%s's checkout has no one commit %s, or git failed" % (NAMES[layer], heads[layer]),
+                           "Don't go on; report it")
+            ids[layer] = out.strip()
+            now[layer] = [self.branch(layer), self.git_out(layer, "rev-parse", "HEAD")]
+            say("  %s: now %s, going back to %s" % (NAMES[layer], now[layer][1], ids[layer]))
+            self.clean(layer)
+            if not now[layer][0]:
+                raise Stop("%s's checkout is on no branch" % NAMES[layer], "Switch it to its main, and run this again")
+        self.nested_data(ids["base"])
+        new = [p for layer in layers for p in self.managed(layer)]
+        records = {layer: self.scripts(layer) for layer in layers}
+        return ids, now, layers, new, records
+
+    # --- step 2: keep what a stop has to give back --------------------------------------------------
+
+    def keep(self, ids, now, layers, new, records):
+        self.step = "save"
+        say("Save: the branches, the newer settings and configs, and chezmoi's script records.")
+        folder = fresh(KEEP, "going-back")
+        folder.mkdir(mode=0o700)
+        had = [n for n in self.saved_names() if os.path.lexists(HOME / n)]
+        for name in had:
+            copy(HOME / name, folder / "now" / name)
+        self.folder, self.rec = folder, {}
+        self.write(stage="changing", sources={y: str(SOURCES[y]) for y in layers}, ids=ids, was=now, layers=layers, new=new, records=records, had=had,
+                   forgot=[], failed=[], moved_home="", unpacked=False)
+
+    # --- step 3: switch, unpack, forget ---------------------------------------------------------------
+
+    def unpack(self):
+        names = self.saved_names()
+        before = fresh(self.folder, "before-unpack")
+        for name in names:
+            if os.path.lexists(HOME / name):
+                copy(HOME / name, before / name)
+        self.write(unpacked=True)
+        archive = str(KEEP / "files.tar")
+        self.must(["tar", "-C", str(HOME), "-xpf", archive], "unpacking the saved files failed")
+        check = fresh(self.folder, "unpacked-check")
+        check.mkdir()
+        self.must(["tar", "-C", str(check), "-xpf", archive], "unpacking the saved files to compare them failed")
+        for folder, dirs, files in os.walk(check):
+            for name in files + [d for d in dirs if os.path.islink(os.path.join(folder, d))]:
+                path = Path(folder) / name
+                if not same(path, HOME / path.relative_to(check)):
+                    raise Stop("the saved files are not all in place: %s differs" % path.relative_to(check))
+
+    def switch(self):
+        self.step = "switch"
+        say("Switch: both sources to the old commits, and the saved files back.")
+        for layer in self.rec["layers"]:
+            want = self.rec["ids"][layer]
+            if self.branch(layer) or self.git_out(layer, "rev-parse", "HEAD") != want:
+                self.clean(layer)
+                self.must(["git", "-C", str(SOURCES[layer]), "checkout", "--quiet", "--no-overwrite-ignore", "--detach", want],
+                          "the switch of %s failed" % NAMES[layer])
+            if self.git_out(layer, "rev-parse", "HEAD") != want:
+                raise Stop("after the switch %s is not on the commit %s" % (NAMES[layer], want))
+        home = SOURCES["base"] / "home"
+        if os.path.lexists(home) and not self.has(self.rec["ids"]["base"], "home"):
+            aside = fresh(self.folder, "leftover-home")
+            say("  moving the leftover home/ of the base's checkout to %s" % aside)
+            self.write(moved_home=str(aside))
+            os.rename(home, aside)
+            if os.path.lexists(home) or not os.path.lexists(aside):
+                raise Stop("the leftover home/ of the base's checkout could not be moved aside")
+        self.unpack()
+
+    def moved_scripts(self, layer):
+        was = self.rec["was"][layer][1]
+        return bool(self.git_out(layer, "diff", "--name-only", "--no-renames", "--diff-filter=D",
+                                 self.rec["ids"][layer], was, "--", "*run_onchange_*"))
+
+    def forget(self):
+        for layer in self.rec["layers"]:
+            if layer in self.rec["forgot"] or (layer == "overlay" and not self.moved_scripts(layer)):
+                continue
+            say("  letting chezmoi forget which scripts of %s have run, so that they run again." % NAMES[layer])
+            what = "chezmoi could not forget a script of %s" % NAMES[layer]
+            for key in self.scripts(layer):
+                self.must([TOOLS[layer], "state", "delete", "--bucket=entryState", "--key=" + key], what)
+            if self.scripts(layer):
+                raise Stop(what)
+            self.write(forgot=self.rec["forgot"] + [layer])
+
+    # --- step 4: apply --------------------------------------------------------------------------------
+
+    def copy_asked(self, layer):
+        """A copy of each file that the apply would change, so that no question has to be asked."""
+        folder = fresh(self.folder, "asked")
+        for line in self.status(layer, "--exclude=scripts").splitlines():
+            path = HOME / line[3:]
+            if line[1] not in "MD" or not os.path.lexists(path) or (line[1] == "M" and path.is_dir() and not path.is_symlink()):
+                continue
+            target = folder / layer / line[3:]
+            if not os.path.lexists(target):
+                try:
+                    copy(path, target)
+                except OSError as e:
+                    raise Stop("%s could not be copied before the apply (%s)" % (path, e.strerror or "see it"),
+                               "Make it readable, and run this again")
+
+    def failure(self, layer, out):
+        """What a failed apply means."""
+        names = SCRIPT_FAILED.findall(out)
+        if "Apply ABORTED" in out:
+            if "worktree" in out:
+                say("Do not remove a worktree, whatever the lines above say: move its folder aside, or stop.")
+            if layer == "overlay":
+                return Stop("the base's tests aborted the private layer's merge of the settings",
+                            "Mend what the lines above name, and run this again")
+            return Stop("the old version's own tests refused the apply",
+                        "Mend what they name, moving a folder aside at most, and run this again")
+        if names:
+            purpose = [n for n in names if any(p in n for p in ON_PURPOSE)]
+            kind = "stopped on purpose" if purpose else "failed"
+            return Stop("a script of %s %s: %s" % (NAMES[layer], kind, ", ".join(names)),
+                        "Do what it says above, and run this again")
+        if DOWNLOAD.search(out):
+            return Stop("a download failed in the apply of %s" % NAMES[layer],
+                        "Run this again once that server can be reached, and report it if it fails again")
+        return Stop("the apply of %s failed" % NAMES[layer])
+
+    def apply(self, layer):
+        before = self.status(layer)
+        written = self.rec["stage"] in ("written", "applying")
+        self.write(stage="applying")
+        say("  applying %s; its own output follows." % NAMES[layer])
+        code, out, _ = self.run([TOOLS[layer], "apply", "--force"], stream=True)
+        names = SCRIPT_FAILED.findall(out)
+        # A script that failed on an earlier run and fails again: apply the rest, and say so at the end.
+        if (code and written and not self.interrupted and names and set(names) <= set(self.rec["failed"])
+                and not any(p in n for n in names for p in ON_PURPOSE)):
+            say("  that script failed before too: applying the rest of %s past it." % NAMES[layer])
+            code, out, _ = self.run([TOOLS[layer], "apply", "--force", "--keep-going"], stream=True)
+            others = [line for line in out.splitlines() if line.startswith("chezmoi: ") and not SCRIPT_FAILED.match(line)]
+            if not others and SCRIPT_FAILED.findall(out):
+                self.still += SCRIPT_FAILED.findall(out)
+                code = 0
+        if code == 0 and "Apply ABORTED" not in out:
+            self.write(stage="written")
+            self.check_interrupt()
+            return
+        # What was written is read from the disk, not from the words.
+        interrupted, self.interrupted = self.interrupted, False
+        if not written and code and self.status(layer) == before:
+            self.write(stage="changing")
+        else:
+            self.write(stage="written", failed=sorted(set(self.rec["failed"] + names)))
+        if interrupted:
+            raise Stop("it was interrupted", "Run this again")
+        raise self.failure(layer, out)
+
+    def not_reached(self, layer):
+        saved = self.saved_names()
+        bad = []
+        for line in self.status(layer, "--exclude=scripts,externals").splitlines():
+            path = line[3:]
+            # A saved file that chezmoi wrote and something changed since is put back in the last step.
+            put_back = any(path == n or path.startswith(n + "/") for n in saved)
+            if line[1] != " " and (line[0] == " " or not put_back):
+                bad.append(path)
+        return bad
+
+    def apply_all(self):
+        self.step = "apply"
+        say("Apply: the old version, the base first.")
+        self.forget()
+        for layer in self.rec["layers"]:
+            self.copy_asked(layer)
+            self.apply(layer)
+        say("  checking that the old commits and files are in place.")
+        for layer in self.rec["layers"]:
+            if self.git_out(layer, "rev-parse", "HEAD") != self.rec["ids"][layer]:
+                raise Stop("%s is no longer on its old commit" % NAMES[layer])
+            if self.not_reached(layer):
+                self.copy_asked(layer)
+                self.apply(layer)
+            bad = self.not_reached(layer)
+            if bad:
+                raise Stop("the apply of %s did not reach: %s" % (NAMES[layer], ", ".join(bad[:5])))
+
+    # --- steps 5 and 6 --------------------------------------------------------------------------------
+
+    def move_new(self):
+        self.step = "move aside"
+        say("Move aside: what only the newer version had.")
+        old = {p for layer in self.rec["layers"] for p in self.managed(layer)}
+        aside = self.folder / "leftover-files"
+        for name in sorted(set(self.rec["new"]) - old):
+            path = HOME / name
+            # Below a link or file of the old version, the path leads somewhere else.
+            if any(str(p) in old for p in Path(name).parents):
+                continue
+            if not os.path.lexists(path) or (path.is_dir() and not path.is_symlink()):
+                continue
+            target = aside / name
+            if os.path.lexists(target):
+                target = fresh(self.folder, "leftover-files") / name
+            say("  %s" % name)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(path), str(target))
+            except OSError as e:
+                raise Stop("could not move %s aside (%s)" % (path, e.strerror), "Mend that, and run this again")
+            if os.path.lexists(path) or not os.path.lexists(target):
+                raise Stop("could not move %s aside" % path)
+
+    def put_back(self):
+        self.step = "put back"
+        say("Put back: the saved files once more, since the apply merged into them.")
+        self.unpack()
+        self.write(stage="done")
+
+    # --- giving back ----------------------------------------------------------------------------------
+
+    def give_back(self):
+        """Undo a run that no apply has written in. Returns what could not be undone."""
+        self.giving = True
+        say("Giving back: the machine as it was before this run.")
+        wrong = []
+
+        def attempt(what, act):
+            try:
+                act()
+            except Exception as e:      # each part is tried, whatever happened to the one before
+                wrong.append("%s (%s)" % (what, e))
+
+        def home():
+            aside = self.rec["moved_home"]
+            if aside and os.path.lexists(aside):
+                if os.path.lexists(SOURCES["base"] / "home"):
+                    raise Stop("the checkout has a home/ again")
+                os.rename(aside, SOURCES["base"] / "home")
+
+        def files():
+            if not self.rec["unpacked"]:
+                return
+            undone = fresh(self.folder, "undone")
+            for name in self.saved_names():
+                path, was = HOME / name, self.folder / "now" / name
+                if name in self.rec["had"] and same(was, path):
+                    continue
+                if os.path.lexists(path):
+                    (undone / name).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(path), str(undone / name))
+                if name in self.rec["had"]:
+                    copy(was, path)
+
+        def records(layer):
+            want = self.rec["records"][layer]
+            have = self.scripts(layer)
+            tool, bucket = TOOLS[layer], "--bucket=entryState"
+            for key in set(have) - set(want):
+                self.must([tool, "state", "delete", bucket, "--key=" + key], "a record could not be deleted")
+            for key, value in want.items():
+                if have.get(key) != value:
+                    self.must([tool, "state", "set", bucket, "--key=" + key, "--value=" + json.dumps(value)],
+                              "a record could not be set")
+            if self.scripts(layer) != want:
+                raise Stop("the records differ")
+
+        def branch(layer):
+            name, head = self.rec["was"][layer]
+            if self.branch(layer) != name:
+                self.must(["git", "-C", str(SOURCES[layer]), "checkout", "--quiet", "--no-overwrite-ignore", name],
+                          "git checkout failed")
+            if self.branch(layer) != name or self.git_out(layer, "rev-parse", "HEAD") != head:
+                raise Stop("it is not where it was")
+
+        attempt("the base's home/", home)
+        attempt("the settings and configs", files)
+        for layer in self.rec["layers"]:
+            attempt("the script records of %s" % NAMES[layer], lambda: records(layer))
+            attempt("the branch of %s" % NAMES[layer], lambda: branch(layer))
+        if not wrong:
+            self.write(stage="given-back")
+        self.giving = False
+        return wrong
+
+    # --- the whole ------------------------------------------------------------------------------------
+
+    def go(self):
+        self.load()
+        SOURCES.update({y: Path(p) for y, p in self.rec.get("sources", {}).items()})
+        stage = self.rec.get("stage")
+        if stage == "done":
+            if all(not self.branch(y) and self.git_out(y, "rev-parse", "HEAD") == self.rec["ids"][y]
+                   for y in self.rec["layers"]):
+                say("Gone back. This folder's way back was finished before, and nothing was changed now.")
+                return 0
+            raise Stop("this folder's way back is finished, and the sources have moved since",
+                       "Give ~/dotfiles-before another name, and save again")
+        if stage == "changing":
+            say("An earlier run was cut off before it wrote anything.")
+        if stage not in ("written", "applying"):
+            if stage == "changing":
+                wrong = self.give_back()
+                if wrong:
+                    raise Stop("giving back an earlier run failed: %s" % "; ".join(wrong))
+            self.folder, self.rec = None, {}
+            self.keep(*self.look())
+        else:
+            say("Going on with an earlier run that stopped partly gone back.")
+            self.saved_names()
+        self.switch()
+        self.apply_all()
+        self.move_new()
+        self.put_back()
+        if self.still:
+            say("Gone back, but a script still fails: %s. Report it, then do the steps that the text gives next."
+                % ", ".join(sorted(set(self.still))))
+            return 3
+        say("Gone back. Now do the steps that the text gives next: restart the Claude daemon, and check.")
+        return 0
+
+    def stopped(self, stop):
+        """The last line: what failed, what state the machine is in, and what to do."""
+        self.interrupted = False
+        wrong = []
+        if self.rec.get("stage") == "changing":
+            try:
+                wrong = self.give_back()
+            except Exception as e:
+                wrong = [str(e)]
+        stage = self.rec.get("stage")
+        what, do = " ".join(stop.what.split()), stop.do
+        if wrong:
+            state, do = "between the two versions, since giving back failed: %s" % " ".join("; ".join(wrong).split()), None
+        elif stage in ("written", "applying"):
+            state = "partly gone back"
+        elif stage == "unreadable":
+            state, do = "in a state that is not known", None
+        else:
+            state = "as before"
+        if do is None:
+            say("Stop, change nothing more, and report. At the step \"%s\", with the machine %s: %s." % (self.step, state, what))
+        elif state == "as before":
+            say("Stopped, and the machine is as before: %s. %s." % (what, do))
+        else:
+            say("Stopped, partly gone back: %s. %s." % (what, do))
+        return 1
+
+
+def main():
+    going = GoingBack()
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, going.signalled)
+    try:
+        return going.go()
+    except Stop as stop:
+        return going.stopped(stop)
+    except Exception as e:  # anything unforeseen still ends in one line
+        return going.stopped(Stop("%s: %s" % (type(e).__name__, e)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

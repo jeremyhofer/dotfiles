@@ -4,10 +4,11 @@
 # dependencies = ["pytest==8.4.2"]
 # ///
 """The command blocks of the changelog's section "Catching up from 2026-12-14 in one pass", run as they are
-written, in a made-up home: the two that only look, and those that save, list, move aside and put back.
+written, in a made-up home: the two that only look, those of the preparation, and the one that saves.
+The way back is a program, setup/go-back, with its own suite; here, only what the section says about it.
 A person pastes them on a machine where nothing else tests them, so this runs them with the system's own
-`tar`, `comm`, `cp`, `find` and shells, on Linux and macOS. `chezmoi`, `chezmoi-overlay` and `apply-status`
-are stand-ins; Git is the real one, on made-up checkouts. For the record of the scripts chezmoi is the real one too. The blocks are read from the changelog or, once the section has moved, from its archive.
+`tar`, `cp`, `find` and shells, on Linux and macOS. `chezmoi`, `chezmoi-overlay` and `apply-status`
+are stand-ins; Git is the real one, on made-up checkouts. The blocks are read from the changelog or, once the section has moved, from its archive.
 
 On macOS the first block also asks the real `defaults` and reads the administrator's real rules. So a failure
 prints the name of the check alone, and never what a block printed.
@@ -408,404 +409,61 @@ def test_each_file_of_the_checkout_that_a_command_opens_is_there():
     need(not [n for n in named if not (REPO / n).exists()], "places: a file that isn't in the checkout is named")
 
 
-@pytest.mark.parametrize("shell", ["zsh", "sh"])
-def test_a_leftover_folder_of_the_checkout_is_moved_aside(home, shell):
-    home.put(".local/share/chezmoi/home/dot_x/old.log", "x")
-    home.put("dotfiles-before/list")
-    text = block("leftover-home")
-    for said in ("moved aside", "no leftover"):
-        code, out = home.run(text, shell)
-        need(code == 0 and out.strip() == said, "leftover folder: it did not print: " + said)
-    need(home.read("dotfiles-before/leftover-home/dot_x/old.log") == "x", "leftover folder: not kept")
-
-
-OLD = [".zshrc", ".local/bin/kb", ".claude/settings.json"]
-NEW = [".zshrc", ".claude/settings.json", ".claude/agents/builder.md", ".claude/agents/critic.md", ".local/bin/asks",
-       "Library/A b/x", ".homebrew/Brewfile"]
-
-
-@pytest.fixture
-def saved(home):
-    """A home on the old version, saved, then on the new one, with the new version's list taken."""
-    for name in OLD:
-        home.put(name, "old")
-    home.put(".claude/settings.json", "SAVED")
-    home.put(".claude/agents/builder.md", "THEIRS")
-    home.put(".config/chezmoi/chezmoi.toml", "c")
-    home.put(".config/kb/config.toml", "kb")
-    home.put(".homebrew/Brewfile", "MINE")
+def saving(home):
+    for name in (".claude/settings.json", ".claude/agents/builder.md", ".config/chezmoi/chezmoi.toml"):
+        home.put(name, "theirs")
     home.put(".local/share/chezmoi/CHANGELOG.md", "steps")
-    home.put("Devel/real.yaml", "record")
-    (home.root / "Devel/mani.yaml").symlink_to("real.yaml")
+    home.put(".local/share/chezmoi/setup/go-back", "program")
     home.tool("apply-status", "echo deployed head abc")
-    save = block("mkdir -m 700")
-    code, out = home.run(save)
+    return block("mkdir -m 700")
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+def test_the_save_step_keeps_the_way_back_and_never_saves_twice(home, shell):
+    save = saving(home)
+    code, out = home.run(save, shell)
     need(code == 0 and out.rstrip().endswith("saved"), "save: it did not print saved")
-    code, out = home.run(save)
+    for name, text in (("go-back", "program"), ("CHANGELOG.md", "steps"), ("apply-status.txt", "deployed head abc\n")):
+        need(home.read("dotfiles-before/" + name) == text, "save: not kept: " + name)
+    home.put(".claude/settings.json", "newer")
+    code, out = home.run(save, shell)
     need(code != 0 and "saved" not in out.split(), "save: a second run did not refuse")
-    for name in NEW:
-        home.put(name, "new")
-    home.put(".dot/new", "new")
-    for name in (".config/kb/config.toml", ".local/bin/kb"):
-        (home.root / name).unlink()
-    home.lists(NEW, [".dot/a", ".dot/new"])
-    code, out = home.run(block('new.base" &&'))
-    need(code == 0 and "listed" in out, "list of the new version: it did not print listed")
-    return home
 
 
-def test_a_listing_that_fails_does_not_print_listed(saved):
-    saved.lists(None, [".dot/a"])
-    code, out = saved.run(block('old.base" &&'))
-    need(code != 0 and "listed" not in out, "list of the old version: a failure still printed listed")
-    need(not (saved.root / "dotfiles-before/leftover").exists(), "list of the old version: a failure left a list to act on")
+@pytest.mark.parametrize("program", [None, ""])
+def test_saved_is_not_printed_without_the_program(home, program):
+    save = saving(home)
+    path = home.root / ".local/share/chezmoi/setup/go-back"
+    path.unlink()
+    if program is not None:
+        path.write_text(program)
+    code, out = home.run(save)
+    need(code != 0 and "saved" not in out.split(), "save: it printed saved with no program")
 
 
-def test_going_back_moves_aside_only_what_is_new_and_puts_the_saved_files_back(saved):
-    for name in OLD:
-        saved.put(name, "old")
-    saved.lists(OLD, [".dot/a"])
-    code, out = saved.run(block('old.base" &&'))
-    need(code == 0 and "listed" in out, "list of the old version: it did not print listed")
-    saved.run(block("while IFS"))
-    for name in (".claude/agents/critic.md", ".local/bin/asks", "Library/A b/x", ".dot/new", ".homebrew/Brewfile"):
-        need(saved.read(name) is None, "move aside: still in place: " + name)
-        need(saved.read("dotfiles-before/leftover-files/" + name) == "new", "move aside: not kept: " + name)
-    need(saved.read(".zshrc") == "old", "move aside: a file of both versions was moved")
-    # The last block that unpacks the saved files is step 6; step 3 unpacks them too, with git commands before.
-    code, _out = saved.run(block("tar -C ~"))
-    need(code == 0, "put back: tar failed")
-    for name, text in ((".claude/settings.json", "SAVED"), (".claude/agents/builder.md", "THEIRS"),
-                       (".config/kb/config.toml", "kb"), ("Devel/mani.yaml", "record"), (".local/bin/kb", "old"), (".homebrew/Brewfile", "MINE"),
-                       ("dotfiles-before/CHANGELOG.md", "steps")):
-        need(saved.read(name) == text, "put back: wrong content: " + name)
-    need((saved.root / "Devel/mani.yaml").is_symlink(), "put back: the record is no longer a link")
+def going_back():
+    return section().split("\n#### Going back\n", 1)[1]
 
 
-# A base in its three states. `changed` reads another text in the new version, `same` doesn't, `renamed` has
-# another word in its name there, `added` is only in the new version, and the last two run once and always.
-SCRIPTS_OF = {
-    "old": {"run_onchange_after_changed.sh": "1", "run_onchange_after_same.sh": "1", "run_onchange_renamed.sh": "1",
-            "run_once_after_once.sh": "1", "run_after_always.sh": "1"},
-    "new": {"run_onchange_after_changed.sh": "2", "run_onchange_after_same.sh": "1", "run_onchange_after_renamed.sh": "2",
-            "run_onchange_after_added.sh": "1", "run_once_after_once.sh": "1", "run_after_always.sh": "1"},
-}
+def test_going_back_is_one_command_from_the_saved_copy():
+    text = going_back()
+    need(re.findall(r"(?ms)^ *```sh\n(.*?)^ *```", text)[0].strip() == "python3 ~/dotfiles-before/go-back",
+         "going back: the first block is not the one command")
+    need(len(re.findall(r"(?m)^ *```sh$", text)) == 2, "going back: more blocks than the command and the late copy")
+    need("cp -p ~/.local/share/chezmoi/setup/go-back ~/dotfiles-before/" in text,
+         "going back: nothing for a save that ran before there was a program")
+    need("worktree remove" not in text and "Remove each worktree" not in text, "going back: it says to remove a worktree")
+    for gone in ("git switch --detach", "chezmoi apply --force", "--bucket=entryState", "comm -23"):
+        need(gone not in text, "going back: a pasted step is still there: " + gone)
 
 
-class Base:
-    """The real chezmoi on a made-up checkout, home and record. Each script writes its name down, and fails
-    where the home holds `broken-<name>`. NAME is `chezmoi` for the base, `chezmoi-overlay` for a layer."""
-
-    def __init__(self, home, name="chezmoi"):
-        exe = shutil.which("chezmoi")
-        if not exe:
-            pytest.skip("chezmoi not installed")
-        self.home, self.name, self.top = home, name, home.root / ".local/share" / name
-        # The old base's two apply hooks: its suites before, which fail where the home holds `suites-fail`,
-        # and the record of a finished apply after.
-        home.put("empty.toml", '[hooks.apply.pre]\ncommand = "sh"\nargs = ["-c", \'[ ! -e "$HOME/suites-fail" ] || '
-                 '{ echo "Apply ABORTED, nothing was deployed" >&2; exit 1; }\']\n'
-                 '[hooks.apply.post]\ncommand = "sh"\nargs = ["-c", \'echo done >> "$HOME/post"\']\n')
-        home.tool(name, 'exec "%s" --config "$HOME/empty.toml" --source "$HOME/.local/share/%s" --destination "$HOME" '
-                  '--persistent-state "$HOME/%s.db" --cache "$HOME/cache-%s" --no-tty "$@"' % (exe, name, name, name))
-
-    def checkout(self, version, moved=False):
-        if self.top.exists():
-            shutil.rmtree(self.top)
-        top = ".local/share/%s/" % self.name
-        folder = top + ("home/" if moved else "")
-        if moved:
-            self.home.put(top + ".chezmoiroot", "home\n")
-        self.home.put(folder + "dot_file", version)
-        self.home.put(folder + "zz_file", version)
-        for name, text in SCRIPTS_OF[version].items():
-            word = name.rpartition("_")[2].removesuffix(".sh")
-            self.home.put(folder + (".chezmoiscripts/" if moved else "") + name,
-                          '#!/bin/sh\n# %s\n[ ! -e "$HOME/broken-%s" ] || exit 1\necho %s >> "$HOME/ran"\n' % (text, word, word))
-
-    def ask(self, *args):
-        code, out = self.home.run(self.name + " " + " ".join(args), "sh")
-        need(code == 0, "record: chezmoi failed: " + args[0])
-        return out
-
-    def apply(self, version, moved=False):
-        """The scripts that ran."""
-        self.checkout(version, moved)
-        self.home.put("ran")
-        self.ask("apply", "--force")
-        return set(self.home.read("ran").split())
-
-    def would_run(self):
-        """What chezmoi's own status names, without the one that always runs."""
-        lines = self.ask("status", "--include=scripts").splitlines()
-        return {Path(line[3:]).stem for line in lines} - {"always"}
-
-
-@pytest.fixture
-def base(home):
-    home.put("dotfiles-before/list")
-    made = Base(home)
-    need(made.apply("old") == {"changed", "same", "renamed", "once", "always"}, "record: the first apply ran other scripts")
-    return made
-
-
-@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
-def test_going_back_from_the_moved_layout_runs_the_scripts_again(base, shell):
-    # Without the move, the names stay, and the old version runs again what the new one had changed.
-    base.apply("new")
-    base.checkout("old")
-    unmoved = base.would_run()
-    need(unmoved == {"changed", "renamed"}, "scripts: the control without the move names others")
-    base.apply("old")
-    need(base.apply("new", moved=True) >= {"changed", "renamed", "added"}, "scripts: the move ran none")
-    base.checkout("old")
-    need(base.would_run() == set(), "scripts: the fault that the block mends is gone, so this test shows nothing")
-    text = block("--bucket=entryState")
-    for _ in range(2):    # the second time there is no record left
-        code, out = base.home.run(text, shell)
-        need(code == 0 and out.strip() == "forgotten", "scripts: the block did not print forgotten alone")
-    need(base.would_run() == {"changed", "same", "renamed"}, "scripts: the wrong ones would run")
-    need(".file" in base.ask("state", "get-bucket", "--bucket=entryState"), "scripts: the record of a file is gone")
-    base.home.put("ran")
-    base.ask("apply", "--force", "~/.file")
-    need(base.home.read("ran") == "", "scripts: the apply of a path ran some, so the plain one after it would not")
-    need(base.apply("old") == {"changed", "same", "renamed", "always"}, "scripts: the wrong ones ran")
-    # On another day the new version's own scripts run once more too.
-    need(base.apply("new", moved=True) == {"changed", "same", "renamed", "added", "always"},
-         "scripts: a second try of the new version leaves some out")
-
-
-def test_a_record_that_cannot_be_read_or_changed_does_not_print_forgotten(base):
-    text = block("--bucket=entryState")
-    real = base.home.read(".local/bin/chezmoi")
-    for word in ("get-bucket", "delete"):
-        base.home.put(".local/bin/chezmoi", real.replace("#!/bin/sh\n", '#!/bin/sh\n[ "$2" = %s ] && exit 1\n' % word))
-        code, out = base.home.run(text)
-        need(code != 0 and "forgotten" not in out, "scripts: a failing %s still printed forgotten" % word)
-
-
-def test_a_delete_that_fails_before_the_last_does_not_print_forgotten(base):
-    text = block("--bucket=entryState")
-    real = base.home.read(".local/bin/chezmoi")
-    base.home.put(".local/bin/chezmoi", real.replace(
-        "#!/bin/sh\n", '#!/bin/sh\nif [ "$2" = delete ] && mkdir "$HOME/failed-once" 2>/dev/null; then exit 1; fi\n'))
-    code, out = base.home.run(text)
-    need(code != 0 and "forgotten" not in out, "scripts: one failed delete still printed forgotten")
-    code, out = base.home.run(text)
-    need(code == 0 and out.strip() == "forgotten", "scripts: run again, the block did not print forgotten")
-
-
-def test_the_block_runs_again_in_a_new_terminal_and_once_jq_is_there(base):
-    text = block("--bucket=entryState")
-    code, out = base.home.run(text, keep=False)
-    need("forgotten" not in out, "scripts: with no keep, it printed forgotten")
-    typed = re.search(r"In a new terminal, type `(keep=[^`]+)`", section())
-    need(typed, "scripts: nothing says what a new terminal needs")
-    base.home.tool("jq", "exit 127")
-    code, out = base.home.run(typed.group(1) + "\n" + text, keep=False)
-    need("forgotten" not in out, "scripts: with no jq, it printed forgotten")
-    need("`brew install jq`" in section(), "scripts: nothing says what to do without jq")
-    (base.home.tools / "jq").unlink()
-    code, out = base.home.run(typed.group(1) + "\n" + text, keep=False)
-    need(code == 0 and out.strip() == "forgotten", "scripts: the advice did not lead to forgotten")
-
-
-@pytest.mark.parametrize("broken", ["changed", "renamed"])
-def test_a_script_that_fails_leaves_the_rest_to_keep_going(base, broken):
-    base.apply("new")
-    base.checkout("old")
-    base.ask("state", "delete-bucket", "--bucket=entryState")
-    base.home.put("ran")
-    base.home.put("broken-" + broken)
-    code, _out = base.home.run("chezmoi apply --force", "sh")
-    need(code != 0, "scripts: the apply with a failing script did not stop")
-    need("chezmoi apply --keep-going" in section(), "scripts: nothing says what to do when a script fails")
-    code, _out = base.home.run("chezmoi apply --keep-going --force", "sh")
-    need(code != 0, "scripts: keep-going hid the failure")
-    need(set(base.home.read("ran").split()) >= {"changed", "same", "renamed"} - {broken}, "scripts: a script was left out")
-    need(base.home.read("zz_file") == "old", "scripts: a file was left in the new version")
-    (base.home.root / ("broken-" + broken)).unlink()
-    base.home.put("ran")
-    base.ask("apply", "--force")
-    need(broken in base.home.read("ran").split(), "scripts: the failed one did not run again")
-
-
-def in_place(base, shell="zsh"):
-    """(the check before step 5 says go, what it printed)."""
-    code, out = base.home.run(block("old files in place"), shell)
-    return code == 0 and out.rstrip().endswith("old files in place"), out
-
-
-@pytest.fixture
-def gone_back(base):
-    """The new version applied, and the sources on the old one, with no apply of it yet."""
-    base.home.tool("chezmoi-overlay", "exit 0")
-    base.apply("new")
-    base.checkout("old")
-    base.home.put("dotfiles-before/list")
-    code, out = base.home.run(block("--bucket=entryState"))
-    need(code == 0 and out.strip() == "forgotten", "going back: the scripts were not forgotten")
-    base.home.put("ran")
-    base.home.put("post")
-    return base
-
-
-def old_apply(base, more=""):
-    return base.home.run("chezmoi apply --force" + more, "sh")
-
-
-def files(base):
-    return [base.home.read(".file"), base.home.read("zz_file")]
-
-
-@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
-def test_an_aborted_apply_leaves_the_new_version_and_the_check_says_stop(gone_back, shell):
-    base = gone_back
-    base.apply("new")
-    base.checkout("old")
-    base.home.put("ran")
-    base.home.put("suites-fail")
-    for more in ("", " --keep-going"):
-        code, out = old_apply(base, more)
-        need(code != 0 and "Apply ABORTED" in out, "abort: the failing hook did not stop the apply")
-        need(files(base) == ["new", "new"] and not base.home.read("ran"), "abort: the apply wrote or ran something")
-    go, out = in_place(base, shell)
-    need(not go and ".file" in out and "zz_file" in out, "check: it did not name the files and say stop")
-
-
-@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
-def test_after_a_good_apply_the_check_says_go(gone_back, shell):
-    code, _out = old_apply(gone_back)
-    need(code == 0 and files(gone_back) == ["old", "old"], "apply: it did not work")
-    go, out = in_place(gone_back, shell)
-    need(go, "check: a good apply did not pass")
-
-
-def test_a_failed_script_under_keep_going_passes_the_check_and_records_no_end(gone_back):
-    gone_back.home.put("broken-changed")
-    code, _out = old_apply(gone_back, " --keep-going")
-    need(code != 0 and files(gone_back) == ["old", "old"], "keep-going: the rest was not applied")
-    need(in_place(gone_back)[0], "check: a failed script turned it red")
-    need(not gone_back.home.read("post"), "keep-going: the post hook ran")
-    said = re.search(r"(?m)^9\. Check:.*$", section())
-    need(said and "`--keep-going`" in said.group(0) and "`incomplete`" in said.group(0),
-         "step 9: it does not say what apply-status shows then")
-
-
-def test_a_file_that_was_kept_passes_the_check_and_one_left_behind_does_not(gone_back):
-    gone_back.home.put("zz_file", "the user's own")
-    need(not in_place(gone_back)[0], "check: a kept file must not hide one that the apply did not reach")
-    code, _out = old_apply(gone_back, " ~/.file")
-    need(code == 0 and gone_back.home.read("zz_file") == "the user's own", "apply: the kept file was replaced")
-    need(in_place(gone_back)[0], "check: a kept file, or a script that has not run, turned it red")
-
-
-@pytest.mark.parametrize("layer", ["echo ' M .x'", "exit 1"])
-def test_the_check_says_stop_for_the_layer_too(gone_back, layer):
-    old_apply(gone_back)
-    gone_back.home.tool("chezmoi-overlay", layer)
-    need(not in_place(gone_back)[0], "check: a layer that is not in place, or cannot be read, passed")
-
-
-def test_with_no_private_layer_the_check_drops_the_word_and_still_checks(gone_back):
-    need("take `chezmoi-overlay` out of the check's first line" in section(), "check: nothing says what to do with no layer")
-    text = block("old files in place").replace("for c in chezmoi chezmoi-overlay; do", "for c in chezmoi; do")
-    (gone_back.home.tools / "chezmoi-overlay").unlink()
-    code, out = gone_back.home.run(text)
-    need(code != 0 and "old files in place" not in out, "check: with no layer, it passed before the apply")
-    old_apply(gone_back)
-    code, out = gone_back.home.run(text)
-    need(code == 0 and out.strip() == "old files in place", "check: with no layer, it did not pass")
-
-
-def test_the_guards_are_not_passed_with_keep_going_since_it_would_pass_them(gone_back):
-    gone_back.home.put(".local/share/chezmoi/run_before_preserve-claude-md.sh", "#!/bin/sh\nexit 1\n")
-    code, _out = old_apply(gone_back)
-    need(code != 0 and files(gone_back) == ["new", "new"], "guard: it did not stop the apply")
-    old_apply(gone_back, " --keep-going")
-    need(files(gone_back) == ["old", "old"], "guard: keep-going did not pass it, so this test shows nothing")
-    text = section()
-    do = text.find("do what the script says")
-    keep = text.find("`chezmoi apply --keep-going`")
-    need(-1 < do < keep, "guard: keep-going stands before doing what the script says")
-    need("never pass them with `--keep-going`" in text and "`preserve-claude-md`" in text
-         and "`check-required-brew-tools`" in text, "guard: nothing forbids keep-going for the two that stop on purpose")
-
-
-def test_after_an_aborted_apply_the_new_version_is_whole_again(gone_back):
-    gone_back.home.put("suites-fail")
-    old_apply(gone_back)
-    said = section()
-    need("Apply ABORTED, nothing was deployed" in said, "abort: the text does not name the message")
-    need(said.count("`git switch main` in both sources, then part 3 from step 3") == 1, "abort: no way to a whole state")
-    need("put the machine back on the new version, as above" in said, "check: a check that cannot pass gives no way on")
-    (gone_back.home.root / "suites-fail").unlink()
-    gone_back.checkout("new")
-    code, _out = old_apply(gone_back)
-    need(code == 0 and files(gone_back) == ["new", "new"], "abort: the new version did not come back")
-    need(in_place(gone_back)[0], "abort: the machine is not whole")
-
-
-def test_the_check_stands_right_before_step_5():
-    text = section()
-    places = [text.find(mark) for mark in ("chezmoi apply --force ~/.claude/standards", "Apply ABORTED",
-                                           "old files in place", "5. List what the old version manages")]
-    need(-1 not in places and places == sorted(places), "check: it stands at another place")
-
-
-@pytest.mark.parametrize("moved", [False, True])
-def test_the_layer_that_moved_is_told_apart_and_its_scripts_run_again(home, moved):
-    layer = Base(home, "chezmoi-overlay")
-
-    def git(*args):
-        return subprocess.run(["git", "-C", str(layer.top), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
-                               "commit.gpgsign=false", *args], capture_output=True, text=True, check=True).stdout.strip()
-
-    def commit(version, moved):
-        if layer.top.exists():
-            for path in layer.top.iterdir():
-                if path.name != ".git":
-                    shutil.rmtree(path) if path.is_dir() else path.unlink()
-        folder = ".local/share/chezmoi-overlay/" + ("home/" if moved else "")
-        if moved:
-            home.put(".local/share/chezmoi-overlay/.chezmoiroot", "home\n")
-        home.put(folder + (".chezmoiscripts/" if moved else "") + "run_onchange_after_layer.sh",
-                 '#!/bin/sh\n# %s\necho layer >> "$HOME/ran"\n' % version)
-        git("add", "-A")
-        git("commit", "-q", "-m", version)
-
-    layer.top.mkdir(parents=True)
-    git("init", "-q", "-b", "main")
-    commit("old", False)
-    old = git("rev-parse", "HEAD")
-    commit("new", moved)
-    git("switch", "-q", "--detach", old)
-    layer.ask("apply", "--force")
-    git("switch", "-q", "main")
-    layer.ask("apply", "--force")
-    git("switch", "-q", "--detach", old)
-    look = block("--diff-filter=D").replace("OVERLAY_HEAD", old)
-    code, out = home.run(look)
-    need(code == 0 and bool(out.strip()) == moved, "layer: the command does not tell whether it moved")
-    home.put("ran")
-    layer.ask("apply", "--force")
-    need(home.read("ran").split() == ([] if moved else ["layer"]), "layer: the control ran other scripts")
-    if not moved:
-        return
-    text = block("--bucket=entryState")
-    need("c=chezmoi;" in text and "`c=chezmoi-overlay`" in section(), "layer: the block has no word to change")
-    home.put("dotfiles-before/list")
-    code, out = home.run(text.replace("c=chezmoi;", "c=chezmoi-overlay;"))
-    need(code == 0 and out.strip() == "forgotten", "layer: the block did not print forgotten")
-    home.put("ran")
-    layer.ask("apply", "--force")
-    need(home.read("ran").split() == ["layer"], "layer: its script did not run again")
-
-
-def test_the_scripts_are_forgotten_after_the_sources_are_back_and_before_the_old_apply():
-    text = section()
-    places = [text.find(mark) for mark in ("switch --detach BASE_HEAD", "--bucket=entryState", "chezmoi apply --force ~/.claude/standards")]
-    need(-1 not in places and places == sorted(places), "scripts: the block stands at another place")
+def test_each_last_line_of_the_program_is_explained():
+    program = (REPO / "setup/go-back").read_text()
+    said = going_back()
+    for ending in ("Gone back.", "Gone back, but a script still fails:", "Stopped, and the machine is as before:",
+                   "Stopped, partly gone back:", "Stop, change nothing more, and report."):
+        need(ending in program, "endings: the program no longer says: " + ending)
+        need("\"" + ending in said, "endings: the text does not explain: " + ending)
 
 
 if __name__ == "__main__":

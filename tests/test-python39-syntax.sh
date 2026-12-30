@@ -4,7 +4,7 @@
 # A tool that fails to load there fails every commit whose hook calls it, in every repository. The
 # same holds for tests/apply-suites.py, which chezmoi's apply hooks run with the python3 on PATH, and for
 # setup/overlay-doctor, which an apply's checks run, setup/skill-page-check, which it loads,
-# and setup/external-pins, which every apply runs.
+# setup/external-pins, which every apply runs, and setup/go-back, which a Mac's own python3 may run.
 #
 # The checking is `python39-lint` (home/private_dot_local/bin/executable_python39-lint), the tool any
 # repository's hook can call; its header lists what it refuses and why, and tests/test-python39-lint.py
@@ -49,7 +49,7 @@ else
       case " $except " in (*" ${f#"$here"/} "*) ;; (*) printf '%s\n' "$f" ;; esac
     done)
   [ -n "$files" ] || { echo "FAIL: no Python tools found to check" >&2; exit 1; }
-  files="$files $here/tests/apply-suites.py $here/tests/seed-uv-cache.py $here/tests/small_env.py $here/tests/source_dir.py $here/setup/overlay-doctor $here/setup/skill-page-check $here/setup/external-pins"
+  files="$files $here/tests/apply-suites.py $here/tests/seed-uv-cache.py $here/tests/small_env.py $here/tests/source_dir.py $here/setup/overlay-doctor $here/setup/skill-page-check $here/setup/external-pins $here/setup/go-back"
   for f in $except; do
     out=$(python3 -I "$lint" "$here/$f" 2>&1) || true
     # Two lines: the import, then the count.

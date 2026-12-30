@@ -63,6 +63,8 @@ EXCEPTIONS = {
         (".chezmoidata.yaml", ".chezmoidata/", ".chezmoiignore"), MADE_UP),
     "test-coverage-map.py": dict.fromkeys(("private_dot_local", "private_dot_local/bin"), MADE_UP),
     "test-first-seats.py": {".chezmoi.toml.tmpl": NAME},
+    "test-go-back.py": dict.fromkeys(
+        (".chezmoiignore", ".chezmoiremove", "home/.chezmoiignore", "dot_claude/agents/builder.md"), MADE_UP),
     "test-install-test-gate.sh": dict.fromkeys(("private_dot_local/", "private_dot_local", "dot_config"), MADE_UP),
     "test-layer-repair.py": {".chezmoiignore": MADE_UP},
     "test-local-context-sync.py": dict.fromkeys((".chezmoiignore", ".chezmoidata", ".chezmoi.toml.tmpl"), MADE_UP),

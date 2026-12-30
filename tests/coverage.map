@@ -58,6 +58,9 @@ core home/private_dot_local/bin/executable_install-test-gate home/private_dot_lo
 # now costs.
 # 159 s (fleet-repo, the run above)
 # 86 s alone and 178 s under other seats' load on 2026-12-21: it builds real hooks in a scratch home.
+# 37 s alone at 8 workers and 140 s at 1, on the workstation: every case builds a machine and applies
+# it three times with the real chezmoi. Not critical: a failure stops no commit, launch or apply.
+slow test-go-back.py
 slow test-pre-commit-rebuild.py
 slow test-fleet-repo.sh
 # 92 s alone on 2026-12-24: each case builds its own repositories, and two wait out a killed run.
@@ -188,7 +191,7 @@ env test-entry-runs-nothing.py  ZSHRC_SUITE_OMZ_FILE
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh home/private_dot_local/bin/**
-tree test-python39-syntax.sh    home/dot_* home/dot_*/** home/private_*/** home/.chezmoiscripts/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
+tree test-python39-syntax.sh    home/dot_* home/dot_*/** home/private_*/** home/.chezmoiscripts/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins setup/go-back
 tree test-portability-lint.sh   home/private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map tests/fixtures/leak-guard/grep-skips-invalid-utf8 tests/fixtures/fleet-readout/*.svg
 tree test-tooling-inventory.sh  home/private_dot_local/bin/**
 tree test-repo-hygiene.sh       **
@@ -332,6 +335,7 @@ test-worktree-removable.py          home/private_dot_local/bin/executable_worktr
 # name the changelog, so an edit to it re-runs none of the tools' other suites.
 test-changelog-rehearsal.py         CHANGELOG*.md home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_repo-read
 test-changelog-entries.py           CHANGELOG*.md tests/test-sandbox-lock.py
+test-go-back.py                     setup/go-back CHANGELOG*.md tests/source_dir.py home/private_dot_local/bin/executable_chezmoi-overlay home/private_dot_local/bin/executable_apply-status home/private_dot_local/bin/executable_repo-read
 test-catching-up-section.py         CHANGELOG*.md tests/source_dir.py
 test-seeing-points.py               docs/reference/private-layer.md docs/reference/architecture.md
 test-nested-data-cli.py             tests/apply-suites.py
@@ -394,7 +398,7 @@ test-spell-capture.sh               home/private_dot_local/bin/executable_spell-
 test-ui-shot.sh                     home/private_dot_local/bin/executable_ui-shot home/private_dot_local/share/ui-shot/capture.cjs package.json
 test-typo-lint.py                   home/private_dot_local/bin/executable_typo-lint home/private_dot_local/bin/executable_hook-launcher home/private_dot_local/bin/executable_fleet-decl home/dot_gitconfig
 test-git-toolchain-floor.py         home/private_dot_local/bin/executable_git-toolchain-floor home/private_dot_local/bin/executable_hook-launcher home/private_dot_local/bin/executable_fleet-decl home/dot_gitconfig
-test-python39-lint.py               home/private_dot_local/bin/** tests/test-python39-syntax.sh tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
+test-python39-lint.py               home/private_dot_local/bin/** tests/test-python39-syntax.sh tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins setup/go-back
 test-us-spelling-lint.sh            home/private_dot_local/bin/executable_us-spelling-lint home/private_dot_local/bin/executable_fleet-decl
 test-bootstrap-mac.py               setup/bootstrap-mac.sh
 test-wt-bootstrap.sh                home/private_dot_local/bin/executable_wt-bootstrap
@@ -469,6 +473,7 @@ test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitc
 test-mise-base.py                   home/dot_config/mise/** home/.chezmoiscripts/run_before_create-mise-state-dir.sh home/.chezmoiignore home/.chezmoi.toml.tmpl tests/source_copy.py
 test-first-install.py             home/.chezmoi.toml.tmpl home/.chezmoiscripts/run_once_before_deploy-layer-fragment.sh.tmpl home/.chezmoiscripts/run_once_after_setup-overlay.sh.tmpl tests/apply-suites.py tests/post-apply.sh tests/seed-uv-cache.py home/private_dot_local/bin/executable_apply-status home/private_dot_local/bin/executable_repo-read tests/source_copy.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example CHANGELOG.md docs/reference/private-layer.md home/dot_claude/modify_settings.json.tmpl home/private_dot_local/bin/executable_chezmoi-overlay
 refs test-first-install.py          home/private_dot_local/bin/executable_fleet-decl
+refs test-go-back.py                 home/.chezmoidata.yaml home/.chezmoiignore home/.chezmoiremove home/dot_claude/agents/builder.md home/dot_claude/agents/critic.md home/dot_homebrew/Brewfile home/private_dot_local/bin/executable_asks
 refs test-catching-up-section.py     setup/login-places setup/overlay-doctor
 tree test-catching-up-section.py     home/dot_homebrew/Brewfile home/private_dot_local/bin/executable_fleet-decl setup/** tests/apply-suites.py
 test-update-refusal.py             home/.chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md

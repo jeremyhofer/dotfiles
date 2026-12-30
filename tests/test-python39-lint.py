@@ -303,7 +303,7 @@ def test_every_tool_the_repository_deploys_is_clean():
              if f.read_bytes()[:40].startswith((b"#!/usr/bin/env python3", b"#!/usr/bin/python3"))]
     files += [str(ROOT / "tests/apply-suites.py"), str(ROOT / "tests/seed-uv-cache.py"),
               str(ROOT / "setup/overlay-doctor"), str(ROOT / "setup/skill-page-check"),
-              str(ROOT / "setup/external-pins")]
+              str(ROOT / "setup/external-pins"), str(ROOT / "setup/go-back")]
     r = lint(*files)
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -318,7 +318,7 @@ def tree(tmp_path):
     """A small checkout with that suite, the tool, the files it names and one deployed helper."""
     t = tmp_path / "tree"
     named = ("tests/apply-suites.py", "tests/seed-uv-cache.py", "tests/small_env.py", "setup/overlay-doctor",
-             "setup/skill-page-check", "setup/external-pins")
+             "setup/skill-page-check", "setup/external-pins", "setup/go-back")
     for rel, text in [(n, "x = 1\n") for n in named] + [
             (source_path("private_dot_local/bin/executable_python39-lint"), TOOL.read_text()),
             ("tests/test-python39-syntax.sh", (ROOT / "tests/test-python39-syntax.sh").read_text()),

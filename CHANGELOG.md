@@ -52,6 +52,13 @@ entry that names another entry "below" can mean one in an archive.
 
 Entries are newest first.
 
+## 2026-12-30 (going back after an update is a program, `setup/go-back`; nothing to do)
+
+- The section "Catching up from 2026-12-14 in one pass" had the way back as blocks to paste. A pasted block goes on
+  after a failure. `setup/go-back` checks each step, stops with one line that says the state of the machine, and can be
+  run again. The section's save step copies it into `~/dotfiles-before`.
+- If that save step ran before this entry reached the machine, the section says how to copy the program there.
+
 ## 2026-12-29 (all that chezmoi reads moves into `home/`, a Mac gets `~/.homebrew/Brewfile`; ACTION before the apply, and for an old place in a layer)
 
 **What moved in this repository**
@@ -1198,9 +1205,11 @@ Where there is no private layer, do step 1 and go to part 3.
        if [ -e "$f" ]; then printf '%s\n' "$f" >> "$keep/list"; fi
      done
      tar -cf "$keep/files.tar" -T "$keep/list" &&
-     cp -p ~/.local/share/chezmoi/CHANGELOG.md "$keep/" && ~/.local/bin/apply-status > "$keep/apply-status.txt" ) && echo saved
+     cp -p ~/.local/share/chezmoi/CHANGELOG.md ~/.local/share/chezmoi/setup/go-back "$keep/" && [ -s "$keep/go-back" ] &&
+     ~/.local/bin/apply-status > "$keep/apply-status.txt" ) && echo saved
    ```
 
+   - The folder now holds `go-back`, the program that "Going back" runs. It prints "saved" only if that copy is there.
    - If the folder exists already and "saved" was printed for it, go on. The first copy is the good one, so don't save again.
    - If the folder exists and "saved" never printed, give the folder another name and run the block again.
    - **Only where heading 18 names a file or a folder:** the user moves it out of the base's checkout, with this block. No file is deleted: each run moves what it finds into a new folder, `~/dotfiles-before/stray.…`. Right: the last line is "no stray file is left". If it isn't, mend what the errors above it name, and run the block again.
@@ -1329,7 +1338,7 @@ The session reports each as works, doesn't work, or can't tell.
 
 #### Going back
 
-The user runs each command, steps 1 to 6 in one terminal, with every Claude session closed. A session can't: it may not write the settings file. Read this from `~/dotfiles-before/CHANGELOG.md`, since step 3 takes the newer changelog away.
+The user runs each command, in a terminal, with every Claude session closed. A session can't: it may not write the settings file. Read this from `~/dotfiles-before/CHANGELOG.md`, since going back takes the newer changelog away.
 
 When to go back, and when not:
 
@@ -1338,135 +1347,45 @@ When to go back, and when not:
 - If one piece is broken, propose to switch it off, and report it.
 - If commits, sessions or the shell don't work, go back.
 
-An apply of the old commit is not enough. It leaves 113 new files on a Mac, and one more for each of `nightlyAudit` and `miseActive` that is on. In `~/.claude/settings.json` it leaves the base's fixed compaction window of 400,000 tokens, and it can leave the 57 new deny rules. Two faults follow: a session can't commit in a project that uses `pre-commit`, and an old `context-cap-percent` makes sessions compact too early.
-
-The base's own `run_onchange_` scripts wouldn't run again either. chezmoi keeps a record of each one under its place. The new version has them in another folder, so the records of the old places still hold the old texts. The new worktree configuration, launch agent and Git hooks would stay. Step 4 deletes these records.
+An apply of the old commit is not enough. It leaves the new version's own files in place, and doesn't run the old base's scripts again. The program `go-back`, which part 2 saved, does the whole way.
 
 So the steps are:
 
 1. If `pre-commit-rebuild` ran, undo it first: `pre-commit-rebuild --undo`. The hook folder from before then stands again, with whatever sessions could write in it.
-2. List what the new version manages, in both layers. Right: it prints "listed". If it doesn't, stop. **Where there is no private layer,** leave out each command in these steps that names `overlay`. Give `sort` only the `.base` file.
+2. Run the program:
 
    ```sh
-   keep=~/dotfiles-before
-   chezmoi managed --include=files,symlinks > "$keep/new.base" &&
-     chezmoi-overlay managed --include=files,symlinks > "$keep/new.overlay" &&
-     LC_ALL=C sort "$keep/new.base" "$keep/new.overlay" > "$keep/new" && echo listed
+   python3 ~/dotfiles-before/go-back
    ```
 
-3. Put both sources on the commits that `~/dotfiles-before/apply-status.txt` gives as "deployed head", and the saved configs back. Type each commit in place of the word in capitals.
+   If the file isn't there, the save ran before the base had it. The base's checkout must still be on the new version. Copy the file, and run it:
 
    ```sh
-   git -C ~/.local/share/chezmoi switch --detach BASE_HEAD
-   git -C ~/.local/share/chezmoi-overlay switch --detach OVERLAY_HEAD
-   tar -C ~ -xpf "$keep/files.tar"
+   cp -p ~/.local/share/chezmoi/setup/go-back ~/dotfiles-before/
    ```
 
-   If Git refuses because of uncommitted changes, stop and commit them on a branch first.
+   The program says each step it takes. It looks first, and changes nothing until every check has passed. Then it puts both sources on the commits that `apply-status.txt` names, and applies the old version in each layer. Last, it moves aside what only the new version had, and puts the saved files back.
 
-   Then move a leftover `home/` of the base's checkout aside. Git leaves ignored files there, and the old version would make a folder `~/home` from them. Right: it prints "moved aside" or "no leftover".
+   - **It asks no question.** It first copies each file that the apply would change into `~/dotfiles-before/going-back`, and then lets the apply replace it.
+   - **It deletes nothing of the user's.** What only the new version had goes to `leftover-files` in that folder, under its own path. To undo one, move it back.
+   - **It replaces the files that `~/dotfiles-before/list` names:** the Claude settings, the agents and both configs. So are the fleet config and record, the `kb` config and the user's own Homebrew lists. Each edit made to one of them since the save is undone. A copy of each is in a `before-unpack` folder there.
 
-   ```sh
-   h=~/.local/share/chezmoi/home
-   if [ -e "$h" ]; then mv "$h" ~/dotfiles-before/leftover-home && echo "moved aside"; else echo "no leftover"; fi
-   ```
-4. Apply the old version, in both layers. A warning that the config file template has changed is expected. Look first: `ls -A ~/.claude/standards ~/.claude/skills/kb-tier0-writes` must find no file, since the new version deleted them. If it finds one before the first command below has run, it was made since: move it into `~/dotfiles-before`.
+   **The last line is the one that counts.**
 
-   Then let chezmoi forget which scripts of the base have run. This changes chezmoi's own record, and no file of the home folder. Right: it prints "forgotten".
+   - "Gone back." The machine is on the old version. Go on with step 3.
+   - "Gone back, but a script still fails:" and its name. All else is on the old version. Report the script, and go on with step 3. Each apply from then on runs it again, until it works.
+   - "Stopped, and the machine is as before:" The new version is still in place. The line says what failed and what to do. Do that, and run the program again, or stay on the new version.
+   - "Stopped, partly gone back:" Some of the old version is in place. Do what the line says, and run the same command again: it goes on from what it finds. Run no other apply, and switch no branch.
+   - "Stop, change nothing more, and report." Report that line and the lines above it. The line names the step and the state of the machine.
 
-   ```sh
-   ( c=chezmoi; "$c" state get-bucket --bucket=entryState > "$keep/records" &&
-     jq -r 'to_entries[] | select(.value.type == "script") | .key' "$keep/records" > "$keep/scripts" &&
-     while IFS= read -r s; do
-       "$c" state delete --bucket=entryState --key="$s" < /dev/null || exit 1
-     done < "$keep/scripts" ) && echo forgotten
-   ```
+   A script that fails stops the program. Do what the script says, and run the program again. If the same script fails again, the program applies the rest past it, and the last line says so. It never goes past `preserve-claude-md` or `check-required-brew-tools`, which stop on purpose.
+3. Restart the Claude daemon, at the machine and not over SSH: `claude daemon stop --any`. Then open a new terminal.
+4. Start each seat. The old tool may refuse a handoff that the new one placed. It dates that file by its first commit. If it does, record the file again: `fleet-canonicals handoff <seat> --set <its handoff file>`.
+5. Check: one commit in a repository of the user's own, one session, and `apply-status`. After "a script still fails", it says `incomplete` for that layer.
 
-   - If it doesn't print "forgotten", run the block again. That is safe. In a new terminal, type `keep=~/dotfiles-before` first. Steps 5 and 6 need it too.
-   - If `jq` isn't found, install it (`brew install jq` on a Mac, the system's package manager on Linux), and run the block again.
-   - If it still doesn't print "forgotten", go on, and report it. The new worktree configuration, launch agents or Git hooks may then stay.
+What stays, and does no harm: empty folders of the new version, and the packages from the Brewfile. So do the new tools' records under `~/.local/state`, and the copies in `~/dotfiles-before`. The answers in `asks` stay there too, and the old version can't read them.
 
-   The plain `chezmoi apply` below then runs each `run_onchange_` script of the old base once more:
-
-   - They write `~/.config/worktrunk/config.toml`, and install the base's Git hooks.
-   - They load the launch agents, or start the user timers, and check the downloaded skills.
-   - Where `miseActive` is on, one records the trusted mise files.
-
-   No `run_once_` script runs again, since chezmoi keeps those in another record. The private layer needs no such step where its scripts kept their places. Each one whose text changes back then runs again. To see whether they did:
-
-   ```sh
-   git -C ~/.local/share/chezmoi-overlay diff --name-only --no-renames --diff-filter=D OVERLAY_HEAD main -- '*run_onchange_*'
-   ```
-
-   It prints nothing where they did. If it prints a script, that one may have moved. Run the block that prints "forgotten" again then. Put `c=chezmoi-overlay` in place of `c=chezmoi`.
-
-   Then:
-
-   ```sh
-   chezmoi apply --force ~/.claude/standards ~/.claude/skills/kb-tier0-writes
-   chezmoi apply
-   chezmoi-overlay apply
-   ```
-
-   The first command brings back 7 files that the new version had deleted: `SKILL.md` of the skill `kb-tier0-writes`, and in `~/.claude/standards` the files `autonomy.md`, `corrections.md`, `delegation.md`, `sessions.md`, `verification.md` and `working-style.md`. Without it, `chezmoi apply` stops at each of them and asks, as "has changed since chezmoi last wrote it". `--force` answers for every changed file that its command covers, so give it these two paths only. If it says "not managed", the old version is from before that folder: leave that path out, and run it again.
-
-   If the second or third command asks about another file, leave the question open. If that file exists, copy it first, in a second terminal. Type its path from the home folder in place of the words in capitals, and keep the quotes:
-
-   ```sh
-   f="PATH FROM HOME"
-   ( cd ~ && mkdir -p "dotfiles-before/asked/$(dirname "$f")" && cp -pR "$f" "dotfiles-before/asked/$f" ) && echo copied
-   ```
-
-   Right: it prints "copied". Only then answer `overwrite`. If it doesn't, stop, and answer `quit`.
-
-   **If an apply stops with an error,** read all that it printed.
-
-   - **"Apply ABORTED, nothing was deployed":** the old base runs its tests before an apply, and they failed or couldn't start. That apply wrote no file, and `--keep-going` doesn't get past this. Do what the message names, and run the three commands again. If you can't, report it, and put the machine back on the new version: `git switch main` in both sources, then part 3 from step 3. Don't go on with these steps.
-   - **It names a script:** do what the script says, and run that apply again. `preserve-claude-md` and `check-required-brew-tools` stop on purpose: never pass them with `--keep-going`.
-   - **Another script still fails:** run that apply again with `--keep-going`, as in `chezmoi apply --keep-going`. It applies the rest, and reports the failure again. Report the script. Each apply from then on runs it again, until it works.
-
-   **Before step 5, see that the old files are in place.** Step 5 moves the new version's own files aside. Where there is no private layer, take `chezmoi-overlay` out of the check's first line. Right: it prints "old files in place".
-
-   ```sh
-   ( for c in chezmoi chezmoi-overlay; do
-       s=$("$c" status --exclude=scripts,externals) || exit 1
-       printf '%s\n' "$s" | grep '^ ' && exit 1
-     done; echo "old files in place" )
-   ```
-
-   If it doesn't, stop. Each line that starts with a space names a file that the apply didn't reach. Run that apply again, then this check. A file that you chose to keep isn't named. If you can't make it pass, don't run step 5. Report it, and put the machine back on the new version, as above.
-5. List what the old version manages, and move aside what only the new one had. Nothing is deleted: each file goes to `~/dotfiles-before/leftover-files`, under its own path. To undo it, move it back.
-
-   ```sh
-   chezmoi managed --include=files,symlinks > "$keep/old.base" &&
-     chezmoi-overlay managed --include=files,symlinks > "$keep/old.overlay" &&
-     LC_ALL=C sort "$keep/old.base" "$keep/old.overlay" > "$keep/old" && echo listed &&
-     LC_ALL=C comm -23 "$keep/new" "$keep/old" > "$keep/leftover" && wc -l "$keep/leftover"
-   ```
-
-   **If it doesn't print "listed", stop here.** A short list would move files that belong. Read `leftover`: it must name no file that the user made. On a Mac it names `.homebrew/Brewfile`, which the new version wrote. If the user had one there before, step 6 puts it back. Then:
-
-   ```sh
-   while IFS= read -r f; do
-     if [ -e ~/"$f" ] || [ -L ~/"$f" ]; then
-       mkdir -p "$keep/leftover-files/$(dirname "$f")" && mv ~/"$f" "$keep/leftover-files/$f"
-     fi
-   done < "$keep/leftover"
-   ```
-6. Last, put the saved files back once more, since the apply merged into the settings again. If you repeat step 5, repeat this one after it.
-
-   ```sh
-   tar -C ~ -xpf "$keep/files.tar"
-   ```
-
-   It replaces the files that `~/dotfiles-before/list` names. Those are the Claude settings, the agents, both configs, the fleet config and record, and the `kb` config. The user's own Homebrew lists are among them too. Each edit made to one of them since the save is lost, a granted permission included.
-7. Restart the Claude daemon, at the machine and not over SSH: `claude daemon stop --any`. Then open a new terminal.
-8. Start each seat. The old tool may refuse a handoff that the new one placed. It dates that file by its first commit. If it does, record the file again: `fleet-canonicals handoff <seat> --set <its handoff file>`.
-9. Check: one commit in a repository of the user's own, one session, and `apply-status`. After a `--keep-going` that reported a failure, it says `incomplete` for the base.
-
-What stays, and does no harm: empty folders of the new version, the packages from the Brewfile, and the new tools' records under `~/.local/state`. The answers in `asks` stay there too, and the old version can't read them.
-
-To try again on another day: `git switch main` in both sources, give `~/dotfiles-before` another name, and start from part 1.
+To try again on another day: `git switch main` in both sources, give `~/dotfiles-before` another name, and start from part 1. If the last line said that a script still fails, first mend its cause. Then run an apply that ends without an error. Until then `apply-status` names the newer commit as deployed, and the save would keep the wrong one.
 
 ## 2026-12-25 (ACTION on a machine whose managed settings allow only managed hooks: set `claudeHooks = false`)
 
