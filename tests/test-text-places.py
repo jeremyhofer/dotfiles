@@ -33,8 +33,11 @@ NAME = re.compile(r"(?<![\w./{}$*-])(?:\.\./)*((?:\.chezmoi|dot_|private_|run_|e
 KIND = re.compile(r"\.chezmoi\w+")
 # Code that starts at home/ already: chezmoi's include, and a joined path.
 FROM_HOME = re.compile(r"\{\{-? .*(include|includeTemplate|sourceDir)\b")
-# Lines that must hold such a path, each by its file and a part of the line.
+# Lines that must hold such a path, each by its file and a part of the line. Worktrunk's configuration is made
+# from base.toml by a script that runs once for each text. chezmoi keeps a record of the old text, so after the
+# way back from the move into home/ it would not run, and the file would keep a changed line.
 KEPT = {
+    source_path("dot_config/worktrunk/base.toml.tmpl"): "The one mapping from flag to directory is",
     "AGENTS.md": "at the top: six links",
     source_path("private_dot_local/bin/executable_seam-probe"): "CANDIDATE_HOOK = ",
     source_path("private_dot_local/bin/executable_lint-tasknames"): "SKILL_CANDIDATES.append",

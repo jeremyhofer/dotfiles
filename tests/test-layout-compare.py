@@ -67,7 +67,6 @@ ALLOWED = {
     ".claude/skills/sandbox-grants/SKILL.md": (BOTH, "bb295e16b5f9", PLACE),
     ".claude/tooling-reference.md": (BOTH, "474aadb4ddec", PLACE),
     ".config/ghostty/config": (BOTH, "048e808e1a3f", PLACE),
-    ".config/worktrunk/base.toml": (BOTH, "a677c5440309", PLACE),
     ".homebrew": (MACOS, "9f656f0a8011", BREWFILE),
     ".homebrew/Brewfile": (MACOS, "0d0a727f7e4c", BREWFILE),
     ".local/bin/apply-status": (BOTH, "3e44840cf2d0", PLACE),
@@ -94,7 +93,6 @@ ALLOWED = {
     "check-required-brew-tools.sh": (MACOS, "bceb83ee0dd6", "ends with an error where its program is missing"),
     "create-sandbox-deny-dirs.sh": (BOTH, "e2ee4cb53fe6", PLACE),
     "create-sandbox-grant-dirs.sh": (BOTH, "814af8077888", PLACE),
-    "generate-worktrunk-config.sh": (BOTH, "f6801cb9d504", "holds the hash of base.toml, listed here"),
     "install-git-hooks.sh":
         (BOTH, "8bac23840eeb", "runs after the files, takes the checkout's top, and ends with an error without .git"),
     "reload-launchagents.sh": (MACOS, "99cd404b4586", PLACE),
