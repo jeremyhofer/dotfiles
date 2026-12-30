@@ -27,6 +27,10 @@ THE REHEARSAL applies the last commit with the files at the checkout's top, then
 the commit that takes it back, with a layer that moves and goes back too. The home folder and the lists of
 managed files are compared after each. `--commits` gives it the three commits of a real layer.
 
+THE WAY BACK of a machine that catches up applies the version of OLD_VERSION, saves, applies the checkout's
+tree, and runs the saved setup/go-back, with the made-up layer and without one. The save is the changelog's
+own block. Each file that the old version managed is compared.
+
 NO NETWORK. chezmoi takes an external from its cache where the file there has the pin's checksum, so small
 archives of the test's own are planted there, and the scratch clone's pins get their sums (own_pins). Its
 template is the real one, and checks them. The clone's setup/external-pins, which asks GitHub on every apply,
@@ -118,7 +122,7 @@ status, said = None, ""
 if name == "launchctl":
     if len(args) == 2 and args[0] == "print" and re.match(r"gui/\d+(/[^/]+)?\Z", args[1]):
         status = 1 if args[1].count("/") > 1 else 0    # the domain is there; no agent is loaded
-    elif args[:1] in (["bootstrap"], ["enable"], ["bootout"]):
+    elif args[:1] in (["bootstrap"], ["enable"], ["bootout"]) or args[:1] == ["print-disabled"] and len(args) == 2:
         status = 0
 elif name == "systemctl" and args[:1] == ["--user"]:
     if args[1:2] == ["try-restart"] and len(args) == 3:
@@ -537,7 +541,10 @@ def edit(file, old, new):
 DENY = '"deny": ['      # where the skeleton's settings fragment starts its deny rules
 
 
-def make_layer(scratch, source):
+OWN_DENY = "Edit(~/.local/state/example-domain-tool/keys/**)"
+
+
+def make_layer(scratch, source, old_form=False):
     """A private layer from the skeleton, completed as overlay-skeleton/README.md directs, committed."""
     layer = scratch.root / "layer"
     scratch.must("sh", str(source / "setup" / "scaffold-overlay"), str(layer),
@@ -552,9 +559,12 @@ def make_layer(scratch, source):
     edit(gitconfig, "Your Name", "Scratch Layer")
     edit(gitconfig, "<your-signing-key>", "scratch")
     edit(gitconfig, "gpgsign = true", "gpgsign = false")    # no key can be reached here
-    # A deny of the layer's own, so that the settings test has one to look for.
-    edit(layer / "dot_dotlocal" / "claude" / "executable_settings-declared", DENY,
-         DENY + '\n        "Edit(~/.local/state/example-domain-tool/keys/**)",')
+    # A deny of the layer's own, so that the settings test has one to look for. An old skeleton has no list.
+    fragment = layer / "dot_dotlocal" / "claude" / "executable_settings-declared"
+    if old_form:
+        edit(fragment, '"declared": {', '"declared": {\n    "permissions": {' + DENY + ' "' + OWN_DENY + '"]},')
+    else:
+        edit(fragment, DENY, DENY + '\n        "' + OWN_DENY + '",')
     # "delete both if the domain has none."
     (layer / "dot_dotlocal" / "skill-externals.yaml").unlink()
     (layer / "run_onchange_after_sync-skill-externals.sh.tmpl").unlink()
@@ -1186,6 +1196,7 @@ def test_stand_ins_answer_the_known_calls(scratch):
             (("launchctl", "print", "gui/501/local.x"), 1, ""),
             (("launchctl", "bootstrap", "gui/501", "x.plist"), 0, ""),
             (("launchctl", "enable", "gui/501/local.x"), 0, ""),
+            (("launchctl", "print-disabled", "gui/501"), 0, ""),
             (("launchctl", "bootout", "gui/501/local.x"), 0, ""),
             (("gsettings", "get", "a.b", "c"), 0, "'cwd'\n"),
             (("gsettings", "set", "a.b", "c", "cwd"), 0, ""),
@@ -1201,7 +1212,7 @@ def test_stand_ins_answer_the_known_calls(scratch):
         assert (done.returncode, done.stdout) == (rc, out), argv
     assert cert.is_file() and key.is_file()
     assert scratch.standins.unknown() == []
-    assert len(scratch.standins.calls()) == 21
+    assert len(scratch.standins.calls()) == 22
 
 
 def test_a_planted_script_that_makes_an_unknown_call_fails_the_check(scratch):
@@ -2081,10 +2092,13 @@ class Rehearsal(Applied):
         assert_only_known_calls(self.scratch.standins, self.address)
         return self.look()
 
+    def layers(self):
+        return ("base", ()), ("layer", self.layer_flags())
+
     def look(self):
         """The home folder, and what each layer manages: an apply leaves a file that its source lost."""
         found = photo(self.home)
-        for name, flags in (("base", ()), ("layer", self.layer_flags())):
+        for name, flags in self.layers():
             label = "managed by the " + name
             self.step(label, *flags, "managed", "--exclude=scripts")
             assert not self.failures(label), self.failures(label)
@@ -2498,6 +2512,249 @@ def test_the_commits_of_a_layer_need_its_address(capsys, tmp_path):
         parse_options(["--commits", "a", "b", "c"])
     assert "--commits needs --overlay" in capsys.readouterr().err
     assert parse_options(["--overlay", str(tmp_path), "--commits", "a", "b", "c"])[0].commits == ["a", "b", "c"]
+
+
+# --- a machine that catches up, and its way back with setup/go-back ----------------------------------------
+
+# The version that such a machine has. The changelog's section TITLE brings it up to date, and holds the
+# block that saves what the way back needs.
+OLD_VERSION = "f32292f4"
+TITLE = "### Catching up from 2026-12-14 in one pass"
+# What a layer adds to its config so that its applies write a record: the call that the base's hooks make.
+RECORDS = """
+{{- range $when, $event := dict "pre" "start" "post" "deployed" }}
+[hooks.apply.{{ $when }}]
+    command = "python3"
+    args = [{{ joinPath $.chezmoi.homeDir ".local/bin/apply-status" | quote }}, "append", "--hook", "--source",
+            {{ $.chezmoi.sourceDir | quote }}, "overlay", {{ $event | quote }}]
+{{- end }}
+"""
+KINDS = ("a layer with a record", "a layer without one", "no layer")
+KEPT = "dotfiles-before"
+
+
+def save_block(text):
+    """The block of the changelog TEXT that a person pastes to save, as it is written."""
+    section = re.split(r"(?m)^###? ", text.split(TITLE + "\n", 1)[1], maxsplit=1)[0]
+    found = [block for block in re.findall(r"(?ms)^ {3}```sh\n(.*?)^ {3}```", section) if "files.tar" in block]
+    assert len(found) == 1, "the section has {} save blocks".format(len(found))
+    return re.sub("(?m)^ {3}", "", found[0])
+
+
+class CatchingUp(Rehearsal):
+    """A scratch home with OLD_VERSION, brought to the checkout's tree by the steps of the section, and
+    taken back by the program that the save kept."""
+
+    def __init__(self, root, chezmoi, options, network, kind):
+        self.chezmoi, self.options, self.layered, self.address = chezmoi, options, kind != "no layer", None
+        self.kind, self.steps, self.ran = kind, {}, {}
+        self.scratch = scratch = Scratch(root)
+        scratch.network = network
+        self.home, self.source, self.origin = scratch.home, scratch.home / ".local/share/chezmoi", root / "layer"
+        self.archives = {} if options.download else planted_archives() | self.old_archives()
+        self.make_base()
+        if self.layered:
+            self.make_the_layer()
+        plant(self.archives, self.home / ".cache" / "chezmoi")
+        # The answers of a machine in use: the old template fails on Linux where the config holds no dpi yet.
+        config = self.home / ".config/chezmoi/chezmoi.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text('[data]\n    domain = "personal"\n    dpi = "120"\n    overlayRepo = {}\n'.format(
+            json.dumps(str(self.origin) if self.layered else "")))
+        self.done("init", "init", "--no-tty")
+        self.done("the old version", "apply", "--no-tty")
+        if self.layered:    # its script applies the layer meanwhile, which can't write the settings then
+            self.done("the old version once more", "apply", "--no-tty")
+        self.start = self.look()
+
+        # Part 1 reads the pulled source, so the checkout is there before the save.
+        self.git(self.source, "merge", "-q", "--ff-only", self.new)
+        block = save_block((self.source / "CHANGELOG.md").read_text())
+        self.saved = scratch.must("sh", "-c", block).splitlines()[-1:]
+        self.apply_the_new()
+        self.newer = self.look()
+        self.back = scratch.run("python3", str(self.home / KEPT / "go-back"))
+        self.end = self.look()
+
+    def done(self, label, *args):
+        self.step(label, *args)
+        assert not self.failures(label), self.failures(label)
+
+    def old_archives(self):
+        """An archive for each address that the old version's list names: it follows two branches."""
+        out = {}
+        for repo, _commit in pinned_archives():
+            name = repo.split("/")[1]
+            for branch in ("master", "main"):
+                out["https://github.com/{}/archive/{}.tar.gz".format(repo, branch)] = archive(
+                    {"{}-{}/{}".format(name, branch, ARCHIVE_FILES[name]): "# planted, the old one\n"})
+        return out
+
+    def make_base(self):
+        source, scratch = self.source, self.scratch
+        source.mkdir(parents=True)
+        self.git(source, "init", "-q", "-b", "main")
+        packed = str(scratch.root / "old.tar")
+        scratch.must("git", "-C", str(ROOT), "archive", "-o", packed, OLD_VERSION)
+        scratch.must("tar", "-x", "-f", packed, "-C", str(source))
+        self.old = self.commit(source, "the old version")
+        copy_working_tree(scratch, ROOT, source)
+        pins = source / source_path(".chezmoidata.yaml")
+        pins.write_text(own_pins(pins.read_text(), {url: data for url, data in self.archives.items()
+                                                    if url not in self.old_archives()}))
+        if not self.options.download:
+            stand_in_for_the_pins_check(source, scratch.standins)
+        self.new = self.commit(source, "the newer version")
+        self.git(source, "reset", "-q", "--hard", self.old)
+
+    def make_the_layer(self):
+        """The layer in its old form, from the old version's own skeleton, and what part 2 changes in it."""
+        origin = make_layer(self.scratch, self.source, old_form=True)
+        config = origin / ".chezmoi.toml.tmpl"
+        if self.kind == "a layer with a record":
+            config.write_text(config.read_text() + RECORDS)
+            self.commit(origin, "chore: write a record at each apply")
+        self.layer_old = self.git(origin, "rev-parse", "HEAD")
+        edit(origin / "dot_dotlocal/claude/executable_settings-declared", OWN_DENY, OWN_DENY + '", "' + ADDED)
+        (origin / "dot_dotlocal/added-by-part-2").write_text("made up\n")
+        self.layer_new = self.commit(origin, "chore: what part 2 calls for")
+        self.git(origin, "reset", "-q", "--hard", self.layer_old)
+
+    def apply_the_new(self):
+        """Part 3 of the section: steps 3, 7 and 8."""
+        self.done("the new config", "init", "--no-tty")
+        if self.layered:
+            checkout = self.home / CHECKOUTS[1]
+            self.git(checkout, "fetch", "-q", str(self.origin), self.layer_new)
+            self.git(checkout, "merge", "-q", "--ff-only", self.layer_new)
+            self.done("the layer's new config", *self.layer_flags(), "init", "--no-tty")
+        self.done("the newer version", "apply", "--no-tty")
+        if self.layered:
+            self.done("the newer layer", *self.layer_flags(), "apply", "--no-tty")
+            self.done("the settings once more", "apply", "--no-tty", str(self.home / SETTINGS))
+
+    def layers(self):
+        return super().layers() if self.layered else super().layers()[:1]
+
+
+def managed_names(look):
+    """The paths that a layer manages in LOOK, which look() gave."""
+    return {name.split(": ", 1)[1] for name in look if name.startswith("managed by the ")}
+
+
+def not_as_it_was(start, end):
+    """What differs of all that was managed at the START, and each path that is managed at one of the two
+    only, as lines to read. No path has an exception. If one needs it, name it here with its reason."""
+    names = managed_names(start)
+    return shown(*({name: what for name, what in look.items() if name in names or name.startswith("managed by the ")}
+                   for look in (start, end)))
+
+
+def left_behind(start, end):
+    """The files that no layer manages and that differ, but for the folder of the save. Said, not judged."""
+    return [name for name in differences(start, end) if name not in managed_names(start) | managed_names(end)
+            and not name.startswith(("managed by the ", KEPT)) and "folder" not in end.get(name, "")]
+
+
+def assert_gone_back(done):
+    """The program's last line is the one that counts: "Gone back, but" means that a script still fails."""
+    lines = done.stdout.splitlines()
+    if done.returncode or not lines or not lines[-1].startswith("Gone back. "):
+        raise AssertionError("go-back exited {}, and ended with:\n{}\n{}".format(
+            done.returncode, "\n".join(lines[-15:]), done.stderr[-2000:]))
+
+
+@pytest.fixture(scope="module", params=KINDS)
+def caught_up(request, options):
+    if options.overlay:
+        pytest.skip("--overlay names a real layer, and the way back is rehearsed with the made-up one")
+    yield from applied(options, layered=request.param != "no layer",
+                       make=lambda root, chezmoi, network: CatchingUp(root, chezmoi, options, network, request.param))
+
+
+def test_go_back_gives_the_old_version_again(caught_up, capsys):
+    run = caught_up
+    assert run.saved == ["saved"]
+    record = (run.home / KEPT / "apply-status.txt").read_text()
+    assert ("no apply recorded" in record.partition("\noverlay ")[2]) == (run.kind != "a layer with a record"), record
+    if run.layered:
+        fragment = ".dotlocal/claude/settings-declared"
+        assert run.start[fragment] != run.newer[fragment], "the newer layer was not applied"
+    names = managed_names(run.start)
+    changed = [name for name in names if run.start.get(name) != run.newer.get(name)]
+    assert len(names) > 300 and len(changed) > 100, "the two versions were not both applied"
+    assert_gone_back(run.back)
+    assert_only_known_calls(run.scratch.standins)
+    said = not_as_it_was(run.start, run.end)
+    assert not said, said
+    with capsys.disabled():
+        print("\ngone back with {}: {} managed paths, {} of them files or links, are as they were; the newer version had "
+              "changed {}; other files that differ: {}".format(
+                  run.kind, len(names), len([n for n in names if "folder" not in run.start.get(n, "folder")]), len(changed),
+                  " ".join(left_behind(run.start, run.end)) or "none"), end="")
+
+
+def test_a_fault_after_the_real_way_back_is_seen(caught_up):
+    run, file = caught_up, caught_up.home / FORGOTTEN
+    text = file.read_bytes()
+    try:
+        file.write_bytes(text + b"\n")
+        assert not_as_it_was(run.start, run.look()).startswith(FORGOTTEN + ": ")
+    finally:
+        file.write_bytes(text)
+    short = argparse.Namespace(**vars(run.back) | {"stdout": run.back.stdout.rsplit("Gone back.", 1)[0]})
+    with pytest.raises(AssertionError, match="go-back exited 0, and ended with"):
+        assert_gone_back(short)
+
+
+# --- its rules, which need no apply ----------------------------------------------------------------------
+
+BACK = AT_THE_START | {".own": "644 a"}
+
+
+@pytest.mark.parametrize("change, named", [
+    ({}, None),
+    ({".own": "644 b", KEPT: "700 folder", KEPT + "/list": "644 c", ".new": "755 folder"}, None),
+    ({".zshrc": "644 b"}, ".zshrc: "),
+    ({".zshrc": "600 a"}, ".zshrc: "),
+    ({".zshrc": None}, ".zshrc: "),
+    ({managed(".zshrc"): None}, managed(".zshrc") + ": "),
+    ({managed(".new"): "managed"}, managed(".new") + ": "),
+    ({managed(".zshrc"): None, managed(".zshrc", "layer"): "managed"}, managed(".zshrc") + ": "),
+], ids=["nothing", "what no layer manages", "a content", "a right", "a file gone", "no longer managed",
+        "still managed", "managed by the other layer"])
+def test_a_managed_path_that_differs_after_the_way_back_is_named(change, named):
+    end = {name: what for name, what in (BACK | change).items() if what is not None}
+    said = not_as_it_was(BACK, end)
+    assert said.startswith(named) if named else not said, said
+
+
+def test_a_file_that_the_way_back_leaves_is_said():
+    end = BACK | {".own": "644 b", ".new": "755 folder", ".left": "644 c", KEPT + "/list": "644 c", ".zshrc": "644 b"}
+    assert left_behind(BACK, end) == [".left", ".own"]
+
+
+@pytest.mark.parametrize("code, said, passes", [
+    (0, "Apply\nGone back. Now do the steps\n", True),
+    (0, "Apply\n", False),
+    (0, "", False),
+    (0, "Gone back. Now do the steps\nmore\n", False),
+    (3, "Gone back, but a script still fails: x\n", False),
+    (0, "Gone back, but a script still fails: x\n", False),
+    (1, "Gone back. Now do the steps\n", False),
+], ids=["gone back", "no last line", "nothing", "a line after it", "a script fails", "a script fails with 0", "another end"])
+def test_only_the_last_line_says_that_it_has_gone_back(code, said, passes):
+    with contextlib.nullcontext() if passes else pytest.raises(AssertionError, match="go-back exited"):
+        assert_gone_back(argparse.Namespace(returncode=code, stdout=said, stderr=""))
+
+
+def test_the_save_block_is_the_one_of_the_section():
+    block = "   ```sh\n   {} files.tar\n   ```\n"
+    text = "### Other\n{}{}\n\n#### Part 2\n{}\n### Next\n{}".format(block.format("a"), TITLE, block.format("b"), block.format("c"))
+    assert save_block(text) == "b files.tar\n"
+    for wrong in (text.replace("b files.tar", "b"), text.replace("#### Part 2\n", block.format("d"))):
+        with pytest.raises(AssertionError, match="save blocks"):
+            save_block(wrong)
 
 
 class Given:
