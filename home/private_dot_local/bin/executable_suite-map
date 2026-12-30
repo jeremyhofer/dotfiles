@@ -81,7 +81,7 @@ def parser_file() -> Path:
     deployed = here.parent.parent / "libexec" / "dotfiles" / "suites.cjs"
     # In the base's own source tree, where the tool's name carries chezmoi's prefix.
     if not deployed.is_file() and here.name.startswith("executable_"):
-        return here.parents[2] / "tools" / "nx" / "suites.js"
+        return here.parents[3] / "tools" / "nx" / "suites.js"
     if not deployed.is_file():
         raise Failed(2, f"the map's parser is missing at {deployed}; apply the dotfiles base")
     return deployed

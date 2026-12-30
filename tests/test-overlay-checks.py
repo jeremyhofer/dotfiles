@@ -962,6 +962,28 @@ def move(tree):
         listed.unlink()
 
 
+def to_top(tree):
+    """Give TREE, a copy of this base, the old form: a layer meets a base of either form."""
+    home = tree / source_path()
+    # The copy holds only what this suite declares, which can be no script.
+    for folder in filter(Path.is_dir, (home / ".chezmoiscripts", home)):
+        for entry in list(folder.iterdir()):
+            if entry != home / ".chezmoiscripts":
+                entry.rename(tree / entry.name)
+        folder.rmdir()
+    (tree / ".chezmoiroot").unlink()
+    ignore = tree / ".chezmoiignore"
+    # At the top the checkout's own files need their lines.
+    ignore.write_text("".join(f"{name}\n" for name in sorted(STAYS) if not name.startswith("."))
+                      + (ignore.read_text().replace(".chezmoiscripts/", "") if ignore.exists() else ""))
+    suites = tree / "tests" / "apply-suites.py"
+    suites.write_text(suites.read_text().replace('.parent.parent / "home" / "dot_claude"', '.parent.parent / "dot_claude"')
+                      .replace('.parent.parent / "home/private_dot_local/', '.parent.parent / "private_dot_local/'))
+    listed = tree / ".skill-page-limits"
+    if listed.exists():
+        listed.write_text(listed.read_text().replace("home/dot_claude/", "dot_claude/"))
+
+
 def add(tree, files):
     for rel, text in files.items():
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -974,11 +996,12 @@ def own_base(tmp_path, base):
     """A copy of the base that a test may change, with a skill page that its list allows to be long."""
     made = tmp_path / "base"
     shutil.copytree(base, made, symlinks=True)
+    to_top(made)
     add(made, {LONG_PAGE: "x" * 15000, ".skill-page-limits": LONG_PAGE + " 15000\n",
                "dot_claude/skills/asks/SKILL.md": "Read ~/.dotlocal/skills/asks.md and ~/.dotlocal/skills/gone.md.\n",
                "dot_config/demo/shared.conf": "base\n", "private_dot_demo/a": "base\n",
                "private_dot_ext/a": "base\n",
-               "dot_kept/below/b": "base\n", source_path(".chezmoiremove"): ".old-base\n"})
+               "dot_kept/below/b": "base\n", ".chezmoiremove": ".old-base\n"})
     return made
 
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Test which staged paths make the base's pre-commit run the suite.
 #
-# The hook is installed by run_onchange_install-git-hooks.sh.tmpl through install-test-gate, so the
+# The hook is installed by run_onchange_after_install-git-hooks.sh.tmpl through install-test-gate, so the
 # test reads that template's install-test-gate line and runs the same invocation against a scratch
 # repository, rather than trusting a deployed copy. The repository's tests/run-all.sh always fails,
 # so "the suite ran" is observable as a refused hook and "skipped" as exit 0.
@@ -15,14 +15,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 SCRIPTS_DIR=$(python3 "$(dirname "$0")/source_dir.py" scripts)
 SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 base=$(cd "$here/.." && pwd)
-tpl="$base/${SCRIPTS_DIR}run_onchange_install-git-hooks.sh.tmpl"
+tpl="$base/${SCRIPTS_DIR}run_onchange_after_install-git-hooks.sh.tmpl"
 tmp=$(mktemp -d "$_TMP/test-pre-commit-trigger.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 fails=0
 ok()  { printf '  ok    %s\n' "$1"; }
 bad() { printf '  FAIL  %s\n     %s\n' "$1" "$2"; fails=$((fails+1)); }
 
 # The template's arguments after the repository: `--label ... --skip-var ...`.
-args=$(sed -n 's|^sh "\$src/private_dot_local/bin/executable_install-test-gate" "\$src" ||p' "$tpl")
+args=$(sed -n 's|^sh "{{ .chezmoi.sourceDir }}/private_dot_local/bin/executable_install-test-gate" "\$main" ||p' "$tpl")
 [ -n "$args" ] || { echo "FAIL: no install-test-gate invocation found in $tpl"; exit 1; }
 
 # The generated hook runs the suite under git-staged-run: the SOURCE copy, put on PATH.
@@ -43,10 +43,10 @@ try() { # <path> -> rc of the hook with only that path staged
 }
 
 echo "== the suite runs for anything that deploys or runs"
-for p in private_dot_local/bin/executable_tool setup/overlay-doctor tests/test-x.sh \
-         dot_claude/modify_settings.json.tmpl dot_claude/skills/demo/SKILL.md dot_gitconfig \
-         .chezmoitemplates/zshrc.x run_onchange_install-x.sh.tmpl overlay-skeleton/x.example \
-         dot_zshrc.tmpl .chezmoi.toml.tmpl Brewfile; do
+for p in "${SOURCE_DIR}private_dot_local/bin/executable_tool" setup/overlay-doctor tests/test-x.sh \
+         "${SOURCE_DIR}dot_claude/modify_settings.json.tmpl" "${SOURCE_DIR}dot_claude/skills/demo/SKILL.md" \
+         "${SOURCE_DIR}dot_gitconfig" "${SOURCE_DIR}.chezmoitemplates/zshrc.x" "${SCRIPTS_DIR}run_onchange_install-x.sh.tmpl" \
+         overlay-skeleton/x.example "${SOURCE_DIR}dot_zshrc.tmpl" "${SOURCE_DIR}.chezmoi.toml.tmpl" .chezmoiroot Brewfile; do
   [ "$(try "$p")" != 0 ] && ok "$p runs the suite" || bad "$p runs the suite" "the hook skipped it"
 done
 

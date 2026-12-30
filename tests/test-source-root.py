@@ -1,0 +1,373 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = ["pytest==8.4.2"]
+# ///
+"""The folder chezmoi reads, which .chezmoiroot names, and what depends on where it is.
+
+* What sits directly below the folder is on a list. The folder is read on disk, so a file that git
+  ignores or does not track counts too: chezmoi deploys it all the same.
+* What sits at the checkout's top is on a list too, so that a file meant to land is not left there,
+  where chezmoi no longer reads it.
+* The scripts that would run are, for each switch, those of the time before the files moved into the
+  folder. .chezmoiignore names a script by its place, so a line that misses it switches the script on
+  without a word.
+* The generated configuration names the apply hooks at the checkout's top, and a failing one stops the
+  apply.
+* The hook installer writes both Git hooks from a checkout whose files are in the folder. It ends with an
+  error where there is no `.git`.
+
+Run: python3 tests/apply-suites.py run suite-source-root
+ or: uv run --script tests/test-source-root.py [-k <pattern>]
+
+All but the first and the tests of the two maps need chezmoi, and skip where it is not installed.
+"""
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from source_copy import PLACEHOLDER_NAMES, chezmoi_source, listed, matcher, placeholder  # noqa: E402
+from source_dir import SCRIPTS_DIR, SOURCE_DIR, source_path  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+CHEZMOI = shutil.which("chezmoi")
+needs_chezmoi = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
+
+# --- what may sit directly below the folder ------------------------------------------------------
+
+# One string, as these are names in a listing and no path to a file.
+ENTRIES = set("""
+    .chezmoi.toml.tmpl .chezmoidata .chezmoidata.yaml .chezmoiexternal.toml.tmpl .chezmoiignore .chezmoiremove
+    .chezmoiscripts .chezmoitemplates dot_Xresources.tmpl dot_claude dot_config dot_editorconfig dot_gitconfig
+    dot_ssh dot_tmux.conf dot_xbindkeysrc dot_xinitrc dot_zprofile.tmpl dot_zshenv.tmpl dot_zshrc.tmpl
+    private_Library private_dot_local
+""".split())
+
+
+def stand_in(folder, name):
+    """Is NAME in FOLDER a sandbox's placeholder? A device of any name; an empty file that nobody may
+    write, at a protected name; or a folder at a protected name, or above one, that holds nothing else."""
+    if placeholder(folder, name):
+        return True
+    path = folder / name
+    if path.is_symlink() or not path.is_dir():
+        return False
+    if not any(p == name or p.startswith(name + "/") or name.startswith(p + "/") for p in PLACEHOLDER_NAMES):
+        return False
+    return all(stand_in(folder, f"{name}/{inner}") for inner in os.listdir(path))
+
+
+def strangers(folder):
+    return sorted(n for n in os.listdir(folder) if n not in ENTRIES and not stand_in(folder, n))
+
+
+def test_only_known_entries_sit_below_the_source_folder():
+    found = strangers(ROOT / SOURCE_DIR)
+    assert not found, (f"{SOURCE_DIR}/ holds {found}. chezmoi would deploy each into the home folder, tracked or not. "
+                       "The repository's own files stay at the checkout's top; a new file to deploy joins ENTRIES.")
+
+
+def test_no_known_entry_is_gone():
+    gone = sorted(n for n in ENTRIES if not (ROOT / SOURCE_DIR / n).exists())
+    assert not gone, f"ENTRIES names {gone}, which {SOURCE_DIR}/ no longer holds: drop each"
+
+
+def test_chezmoiroot_names_the_folder_the_tests_use():
+    assert (ROOT / ".chezmoiroot").read_text().strip() == SOURCE_DIR
+
+
+@pytest.mark.parametrize("ignored", [False, True], ids=["untracked", "ignored"])
+@pytest.mark.parametrize("stray", ["docs/x", "README.md", "mise.toml", ".mcp.json", ".vscode/settings.json"])
+def test_a_stray_entry_is_refused(tmp_path, stray, ignored):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    path = tmp_path / SOURCE_DIR / stray
+    path.parent.mkdir(parents=True)
+    path.write_text("x\n")
+    if ignored:
+        (tmp_path / ".gitignore").write_text(f"{SOURCE_DIR}/{stray}\n")
+    asked = subprocess.run(["git", "-C", str(tmp_path), "check-ignore", "-q", f"{SOURCE_DIR}/{stray}"])
+    assert (asked.returncode == 0) == ignored
+    assert strangers(tmp_path / SOURCE_DIR) == [stray.split("/")[0]]
+
+
+def test_a_placeholder_passes_by_what_it_is(tmp_path):
+    (tmp_path / ".claude" / "hooks").mkdir(parents=True)
+    (tmp_path / ".vscode").mkdir()
+    for name in (".bashrc", ".mcp.json", ".claude/settings.json"):
+        (tmp_path / name).touch()
+        (tmp_path / name).chmod(0o444)
+    assert strangers(tmp_path) == []
+    # Not placeholders: a name that no sandbox masks, a file one may write, a folder with a file in it.
+    (tmp_path / "docs").mkdir()
+    (tmp_path / ".other").touch(mode=0o444)
+    (tmp_path / ".bashrc").chmod(0o644)
+    (tmp_path / ".claude" / "note").write_text("x")
+    assert strangers(tmp_path) == [".bashrc", ".claude", ".other", "docs"]
+
+
+# --- what may sit at the top ---------------------------------------------------------------------
+
+TOP = set("""
+    .chezmoiroot .claude .codespellrc .githooks .gitignore .skill-page-limits .us-spelling-lint
+    .verify-task-io.toml AGENTS.md Brewfile CHANGELOG.md CLAUDE.md README.md bootstrap-mac.sh docs loops
+    mise.toml nx.json overlay-skeleton package-lock.json package.json setup tests tools
+""".split()) | {SOURCE_DIR}
+# The tracked links in .claude/skills/ reach their pages through these. Each is excused while it is a link.
+LINKS = {source_path("dot_claude/skills").removeprefix(SOURCE_DIR + "/") + "/" + name for name in (
+    "brew-and-brewfiles", "dotfiles-layout-and-bootstrap", "dotfiles-update", "overlay-doctor",
+    "tuicr-code-review", "writing-zsh-commands")}
+
+
+def misplaced(top):
+    """The tracked, and the untracked but not ignored, files of the checkout TOP that belong below the
+    source folder, or that no list knows."""
+    return [p for p in listed(top)
+            if p.split("/")[0] not in TOP and not re.fullmatch(r"CHANGELOG-\d{4}-\d\d\.md", p)
+            and not (p in LINKS and (top / p).is_symlink()) and os.path.lexists(top / p) and not placeholder(top, p)]
+
+
+def test_nothing_to_deploy_is_left_outside_the_source_folder():
+    found = misplaced(ROOT)
+    assert not found, (f"{found}: chezmoi reads only {SOURCE_DIR}/. Move a file to deploy there; the name of a "
+                       "new file or folder of the repository's own joins TOP.")
+
+
+@pytest.mark.parametrize("stray", ["dot_new", "run_after_new.sh", "private_dot_new/bin/x", "new/dot_x",
+                                   *(f"{Path(sorted(LINKS)[0]).parent}/{name}" for name in ("seventh", "overlay-doctor"))])
+def test_a_file_left_outside_the_source_folder_is_refused(tmp_path, stray):
+    git(tmp_path, "init", "-q")
+    for link in LINKS - {stray}:
+        (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / link).symlink_to("../../x")
+    assert misplaced(tmp_path) == []
+    (tmp_path / stray).parent.mkdir(parents=True, exist_ok=True)
+    if stray.endswith("seventh"):
+        (tmp_path / stray).symlink_to("../../x")
+    else:
+        (tmp_path / stray).write_text("x")
+    assert misplaced(tmp_path) == [stray]
+
+
+@pytest.mark.skipif(not stat.S_ISCHR(os.stat("/dev/null").st_mode), reason="no device to look at")
+def test_a_device_is_a_placeholder():
+    assert stand_in(Path("/dev"), "null")
+
+
+# --- each line of the maps names a file ----------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["coverage.map", "mutants.map"])
+def test_every_path_of_a_map_matches_a_tracked_file(name):
+    """The plugin refuses such a line of coverage.map as well; nothing else does for mutants.map."""
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True)
+    tracked = listed.stdout.decode().split("\0")
+    lost = []
+    seen = 0
+    for number, line in enumerate((ROOT / "tests" / name).read_text().splitlines(), 1):
+        words = re.split(r"\s#", line)[0].split()
+        if not words or line.startswith("#") or words[0] in ("slow", "critical", "env"):
+            continue
+        if name == "mutants.map":
+            globs = words[:2]
+        else:
+            globs = words[1:] if words[0] in ("core", "exempt") else words[2:] if words[0] in ("tree", "refs") else words[1:]
+        for glob in globs:
+            seen += 1
+            if not any(map(matcher([glob]), tracked)):
+                lost.append(f"{name}:{number}: {glob}")
+    assert seen, f"{name} holds no path, so nothing was judged"
+    assert not lost, f"no tracked file matches: {lost}"
+
+
+# --- the scripts that would run, for each switch -------------------------------------------------
+
+# Made with this suite's own scripts() from commit 1402edf5, the last with the files at the top.
+ALWAYS = {
+    "linux": {"announce-sandbox-lock.sh", "check-external-pins.sh", "check-required-brew-tools.sh",
+              "create-sandbox-deny-dirs.sh", "create-sandbox-grant-dirs.sh", "deploy-layer-fragment.sh",
+              "generate-worktrunk-config.sh", "install-git-hooks.sh", "preserve-claude-md.sh", "setup-overlay.sh",
+              "start-user-timers.sh", "sync-skill-externals.sh", "verify-skill-externals.sh"},
+    "darwin": {"check-external-pins.sh", "check-required-brew-tools.sh", "create-sandbox-deny-dirs.sh",
+               "create-sandbox-grant-dirs.sh", "deploy-layer-fragment.sh", "generate-worktrunk-config.sh",
+               "install-git-hooks.sh", "load-disk-audit-agent.sh", "preserve-claude-md.sh",
+               "reload-launchagents.sh", "setup-overlay.sh", "sync-skill-externals.sh",
+               "verify-skill-externals.sh"},
+}
+# What a switch adds when it is on: {switch: {system: scripts}}. A switch with no entry adds nothing.
+ADDS = {
+    "devTls": {"linux": {"setup-dev-tls.sh"}, "darwin": {"setup-dev-tls.sh"}},
+    "machineSnapshot": {"darwin": {"load-machine-snapshot-agent.sh"}},
+    "nightlyAudit": {"darwin": {"load-nightly-audit-agent.sh"}},
+    "miseActive": dict.fromkeys(("linux", "darwin"), {"create-mise-state-dir.sh", "trust-mise-configs.sh"}),
+}
+SWITCHES = ("alacrittyConfig", "claudeWorktrees", "devTls", "imageBump", "machineSnapshot", "miseActive",
+            "miseStrict", "nightlyAudit", "sopsSecrets", "toolchainFloor")
+
+
+def chezmoi(tmp, tree, data, *args, system=None, mise=False):
+    """Run chezmoi on TREE in a home of its own, with no program on PATH but, where asked, a `mise`."""
+    for folder in ("home", "bin"):
+        (tmp / folder).mkdir(exist_ok=True)
+    tool = tmp / "bin" / "mise"
+    tool.unlink(missing_ok=True)
+    if mise:
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+    config = tmp / "chezmoi.json"
+    config.write_text(json.dumps({"data": {"dpi": "120", "domain": "personal", "overlayRepo": "", **data}}))
+    over = ["--override-data", json.dumps({"chezmoi": {"os": system}})] if system else []
+    return subprocess.run(
+        [CHEZMOI, "--config", str(config), "--source", str(tree), "--destination", str(tmp / "home"),
+         "--persistent-state", str(tmp / "state.db"), "--cache", str(tmp / "cache"), *over, *args],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        env={"HOME": str(tmp / "home"), "PATH": str(tmp / "bin")})
+
+
+@pytest.fixture
+def tree(tmp_path):
+    """A copy of this source without its downloads, which no script's place depends on."""
+    copy = tmp_path / "source"
+    shutil.copytree(chezmoi_source(ROOT, __file__), copy, symlinks=True)
+    (copy / source_path(".chezmoiexternal.toml.tmpl")).unlink(missing_ok=True)
+    return copy
+
+
+def scripts(tmp, tree, system, data, mise):
+    done = chezmoi(tmp, tree, data, "dump", "--format=json", "--include=scripts", system=system, mise=mise)
+    assert done.returncode == 0, done.stderr
+    found = [n.removeprefix(SCRIPTS_DIR + "/") for n, e in json.loads(done.stdout).items() if e["type"] == "script"]
+    assert len(found) == len(set(found)), found
+    return set(found)
+
+
+def wrong_scripts(tmp, tree, system, mise):
+    """{(switch, value): (scripts that would run too, scripts that would not)} against the lists above."""
+    wrong = {}
+    for switch, value in [(None, None)] + [(s, v) for s in SWITCHES for v in (True, False)]:
+        want = set(ALWAYS[system])
+        if value and (mise or switch != "miseActive"):
+            want |= ADDS.get(switch, {}).get(system, set())
+        got = scripts(tmp, tree, system, {switch: value} if switch else {}, mise)
+        if got != want:
+            wrong[switch, value] = (sorted(got - want), sorted(want - got))
+    return wrong
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("mise", [True, False], ids=["mise", "no-mise"])
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_each_switch_runs_the_scripts_it_ran_before_the_move(tmp_path, tree, system, mise):
+    assert wrong_scripts(tmp_path, tree, system, mise) == {}
+
+
+@needs_chezmoi
+def test_the_old_lines_would_switch_five_scripts_on(tmp_path, tree):
+    """The control: with each script named as it was at the top, five switched-off scripts run."""
+    ignore = tree / source_path(".chezmoiignore")
+    ignore.write_text(ignore.read_text().replace(SCRIPTS_DIR + "/", ""))
+    on = set()
+    for system in ("linux", "darwin"):
+        on |= set(wrong_scripts(tmp_path, tree, system, True)[None, None][0])
+    assert on == {"setup-dev-tls.sh", "load-machine-snapshot-agent.sh", "load-nightly-audit-agent.sh",
+                  "create-mise-state-dir.sh", "trust-mise-configs.sh"}
+
+
+def test_every_switch_of_the_ignore_list_is_compared():
+    text = (ROOT / source_path(".chezmoiignore")).read_text()
+    read = set(re.findall(r'(?:get|hasKey) \. "(\w+)"', text)) - {"skipSkills"}
+    assert read and read <= set(SWITCHES)
+
+
+def test_each_script_says_when_it_runs():
+    """A script with neither word runs among the files by its path, and this folder sorts first."""
+    names = [p.name for p in (ROOT / source_path("run_x")).parent.iterdir() if p.name.startswith("run_")]
+    assert names and all(re.search(r"_(?:before|after)_", n) for n in names), names
+
+
+# --- the apply hooks -----------------------------------------------------------------------------
+
+@needs_chezmoi
+@pytest.mark.parametrize("status", [0, 1])
+def test_the_apply_hooks_are_found_at_the_top_and_a_failing_one_stops_the_apply(tmp_path, status):
+    """A made-up checkout with one file to deploy and this source's own settings template."""
+    top, home = tmp_path / "top", tmp_path / "home"
+    (top / SOURCE_DIR).mkdir(parents=True)
+    (top / "tests").mkdir()
+    shutil.copy(ROOT / ".chezmoiroot", top)
+    shutil.copy(ROOT / source_path(".chezmoi.toml.tmpl"), top / SOURCE_DIR)
+    (top / source_path("dot_probe")).write_text("x\n")
+    for name, code in (("pre", status), ("post", 0)):
+        (top / "tests" / f"{name}-apply.sh").write_text(f'echo {name} >> "$HOME/ran"\nexit {code}\n')
+    home.mkdir()
+    config = home / ".config/chezmoi/chezmoi.toml"
+    shared = [CHEZMOI, "--config", str(config), "--source", str(top), "--destination", str(home),
+              "--persistent-state", str(tmp_path / "state.db"), "--cache", str(tmp_path / "cache")]
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+    made = subprocess.run([*shared, "init", "--config-path", str(config), "--promptDefaults",
+                           "--promptString", "Overlay repo git URL="],
+                          env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert made.returncode == 0, made.stderr
+    assert f'"{top}/tests/pre-apply.sh"' in config.read_text()
+    assert f'"{top}/tests/post-apply.sh"' in config.read_text()
+    done = subprocess.run([*shared, "apply", "--force"], env=env, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    ran = (home / "ran").read_text().split()
+    if status:
+        assert done.returncode != 0 and ran == ["pre"] and not (home / ".probe").exists(), done.stderr
+    else:
+        assert done.returncode == 0 and ran == ["pre", "post"] and (home / ".probe").exists(), done.stderr
+
+
+# --- the Git hooks -------------------------------------------------------------------------------
+
+def install_hooks(tmp, checkout):
+    """Render the installer from CHECKOUT and run it, as an apply would."""
+    template = next((checkout / source_path("run_x")).parent.glob("run_*install-git-hooks.sh.tmpl"))
+    made = chezmoi(tmp, checkout, {}, "execute-template", "--file", str(template))
+    assert made.returncode == 0, made.stderr
+    return subprocess.run(["sh", "-c", made.stdout], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                          env={"HOME": str(tmp / "home"), "PATH": os.environ["PATH"]})
+
+
+def git(where, *args):
+    subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True)
+
+
+@needs_chezmoi
+def test_both_git_hooks_are_installed(tmp_path, tree):
+    git(tree, "init", "-q")
+    done = install_hooks(tmp_path, tree)
+    assert done.returncode == 0, done.stderr
+    for name in ("pre-push", "pre-commit"):
+        assert os.access(tree / ".git/hooks" / name, os.X_OK), done.stdout + done.stderr
+
+
+@needs_chezmoi
+def test_from_a_linked_worktree_the_hooks_go_to_the_checkout_that_git_reads(tmp_path, tree):
+    main = tmp_path / "main"
+    git(tmp_path, "init", "-q", str(main))
+    git(main, "-c", "user.name=x", "-c", "user.email=x@host.invalid", "-c", "commit.gpgsign=false",
+        "commit", "-q", "--allow-empty", "-m", "x")
+    git(main, "worktree", "add", "-q", str(tmp_path / "linked"))
+    shutil.copytree(tree, tmp_path / "linked", dirs_exist_ok=True, symlinks=True)
+    done = install_hooks(tmp_path, tmp_path / "linked")
+    assert done.returncode == 0, done.stderr
+    for name in ("pre-push", "pre-commit"):
+        assert os.access(main / ".git/hooks" / name, os.X_OK), done.stdout + done.stderr
+
+
+@needs_chezmoi
+def test_without_git_the_installer_ends_with_an_error(tmp_path, tree):
+    done = install_hooks(tmp_path, tree)
+    assert done.returncode != 0 and "no .git" in done.stderr, done.stdout
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))

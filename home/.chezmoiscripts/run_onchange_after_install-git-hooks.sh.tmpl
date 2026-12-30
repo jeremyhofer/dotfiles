@@ -7,10 +7,14 @@
 # via the {{ "{{ .overlayRepo }}" }} template var rather than a literal.
 set -eu
 
-src="{{ .chezmoi.sourceDir }}"
-[ -d "$src/.git" ] || exit 0          # only meaningful in the git-backed source repo
-hook="$src/.git/hooks/pre-push"
-mkdir -p "$src/.git/hooks"
+src="{{ .chezmoi.workingTree }}"         # the top of the checkout; the files that land are below it
+# A linked worktree has a .git file, not a folder, so only its absence is an error. Git reads one set of
+# hooks for all worktrees, in the main checkout, which `main` is.
+[ -e "$src/.git" ] || { echo "install-git-hooks: $src has no .git, so no hook was installed" >&2; exit 1; }
+common=$(git -C "$src" rev-parse --path-format=absolute --git-common-dir)
+main=${common%/.git}
+hook="$common/hooks/pre-push"
+mkdir -p "$common/hooks"
 
 cat > "$hook" <<'HOOK'
 #!/bin/sh
@@ -114,6 +118,6 @@ echo "installed pre-push leak guard -> $hook"
 # INSTALLED BY install-test-gate, the tool private layers use for the same gate, so the base runs the
 # one generated hook rather than a second copy of it (the copies had drifted: both judged the working
 # tree, and only one was going to be fixed). That hook runs the suite under git-staged-run, so it
-# judges what is staged. It is run from this source tree, because this script can run before the
-# base's bin/ is deployed. tests/test-pre-commit-trigger.sh pins the scope against this invocation.
-sh "$src/private_dot_local/bin/executable_install-test-gate" "$src" --label dotfiles-base --skip-var SKIP_BASE_TESTS
+# judges what is staged. It is run from this source tree, so that the gate is this
+# checkout's own, whatever is on PATH. tests/test-pre-commit-trigger.sh pins the scope against this invocation.
+sh "{{ .chezmoi.sourceDir }}/private_dot_local/bin/executable_install-test-gate" "$main" --label dotfiles-base --skip-var SKIP_BASE_TESTS

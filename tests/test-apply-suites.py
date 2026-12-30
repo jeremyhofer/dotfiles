@@ -163,7 +163,7 @@ class Rig:
         shutil.copy(HERE / "small_env.py", self.src / "tests" / "small_env.py")
         shutil.copy(HERE / "source_dir.py", self.src / "tests" / "source_dir.py")
         (self.src / "tests" / "test-uv.py").write_text("#!/usr/bin/env -S uv run --script\n")
-        tool = self.src / "private_dot_local" / "bin"
+        tool = self.src / source_path("private_dot_local") / "bin"
         tool.mkdir(parents=True)
         shutil.copy(SRC / source_path("private_dot_local") / "bin" / "executable_apply-status", tool)
         shutil.copy(SRC / source_path("private_dot_local") / "bin" / "executable_repo-read", tool)   # it asks git for it
@@ -1827,7 +1827,7 @@ def test_a_ledger_that_cannot_be_written_changes_no_exit_code(rig):
 
 
 def test_a_missing_ledger_tool_changes_no_exit_code(rig):
-    (rig.src / "private_dot_local" / "bin" / "executable_apply-status").unlink()
+    (rig.src / source_path("private_dot_local") / "bin" / "executable_apply-status").unlink()
     assert rig.run("pre").returncode == 0
     assert rig.run("post", "--run").returncode == 0
     rig.nx_out.write_text(NX_FAIL)
@@ -2026,8 +2026,8 @@ def test_publish_check_shows_a_skipped_real_apply_when_the_suites_pass(rig):
     publish_rig(rig)
     # publish-check asks more than land does: main checked out, and held by origin.
     rig.git("checkout", "-q", "main")
-    for name, text in (("setup/note", "something to publish\n"), ("dot_claude/tooling.md", "# Tools\n"),
-                       ("dot_claude/skills/alpha/SKILL.md", "Read ~/.dotlocal/skills/alpha.md.\n"),
+    for name, text in (("setup/note", "something to publish\n"), (source_path("dot_claude/tooling.md"), "# Tools\n"),
+                       (source_path("dot_claude/skills/alpha/SKILL.md"), "Read ~/.dotlocal/skills/alpha.md.\n"),
                        ("docs/reference/private-layer.md",
                         "### Skills: `~/.dotlocal/skills/`\n\nCurrently: `alpha`.\n")):
         (rig.src / name).parent.mkdir(parents=True, exist_ok=True)
@@ -2282,7 +2282,7 @@ def land_rig(rig: Rig, audit_rc: int = 0) -> None:
     `work` one commit (an edit to test-good.sh) ahead of `main`, which holds a coverage.map. The
     audit is started by path with the system's Python, so the stand-in is the file at that path."""
     stub(rig.bin / "inotifywait", "sys.exit(0)\n")
-    audit = rig.src / "private_dot_local" / "bin" / "executable_verify-task-io"
+    audit = rig.src / source_path("private_dot_local") / "bin" / "executable_verify-task-io"
     audit.parent.mkdir(parents=True, exist_ok=True)
     audit.write_text(f"""import json, os, sys, time
 with open(os.path.join({str(rig.rec)!r}, "audit.calls"), "a") as f:
@@ -2347,7 +2347,9 @@ def publish_rig(rig: Rig) -> None:
     rig.git("checkout", "-q", "main")
     (rig.src / "setup").mkdir()
     shutil.copy(SRC / "setup" / "publish-check", rig.src / "setup" / "publish-check")
-    (rig.src / ".chezmoiignore").write_text("tests/\nsetup/\nnode_modules\n")
+    (rig.src / source_path()).mkdir(exist_ok=True)
+    shutil.copy(SRC / ".chezmoiroot", rig.src)
+    (rig.src / source_path(".chezmoiignore")).write_text("node_modules\n")
     (rig.src / "CHANGELOG.md").write_text("# Changelog\n")
     rig.git("add", "-A")
     rig.git("commit", "-q", "-m", "publishing")
@@ -2371,8 +2373,8 @@ def publish_recheck(rig: Rig, **extra: str):
 
 def add_then_delete(rig: Rig) -> None:
     """Two commits that together change no file: the tree of the second is the tree before both."""
-    commit_change(rig, "dot_brief", "x\n")
-    rig.git("rm", "-q", "dot_brief")
+    commit_change(rig, source_path("dot_brief"), "x\n")
+    rig.git("rm", "-q", source_path("dot_brief"))
     rig.git("commit", "-q", "-m", "delete dot_brief")
 
 
@@ -2407,7 +2409,7 @@ def test_recheck_starts_no_macos_job(rig):
 
 def test_land_refuses_a_deployed_file_the_changelog_does_not_name(rig):
     publish_rig(rig)
-    commit_change(rig, "dot_new", "x\n")
+    commit_change(rig, source_path("dot_new"), "x\n")
     out = publish_land(rig)
     assert out.returncode == 1, out.stdout + out.stderr
     assert "dot_new" in out.stdout
@@ -2416,7 +2418,7 @@ def test_land_refuses_a_deployed_file_the_changelog_does_not_name(rig):
 
 def test_land_takes_a_deployed_file_the_changelog_names(rig):
     publish_rig(rig)
-    commit_change(rig, "dot_new", "x\n")
+    commit_change(rig, source_path("dot_new"), "x\n")
     commit_change(rig, "CHANGELOG.md", "# Changelog\n\n- new\n")
     out = publish_land(rig)
     assert out.returncode == 0, out.stdout + out.stderr
@@ -2439,7 +2441,7 @@ def test_land_does_not_pass_without_the_publish_remote_s_tip(rig, unknown, says)
 def test_land_leaves_the_changelog_check_to_the_machine_that_lands(rig):
     publish_rig(rig)
     rig.git("config", "--unset", "dotfiles.publishRemote")
-    commit_change(rig, "dot_new", "x\n")
+    commit_change(rig, source_path("dot_new"), "x\n")
     out = rig.run("land", DOTFILES_SUITE_SESSION="job",
                   PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
     assert out.returncode == 0, out.stdout + out.stderr
@@ -2459,7 +2461,7 @@ def test_land_checks_the_changelog_when_the_suite_session_is_empty(rig):
 
 def test_land_checks_the_changelog_before_the_macos_job(rig):
     publish_rig(rig)
-    commit_change(rig, "dot_new", "x\n")
+    commit_change(rig, source_path("dot_new"), "x\n")
     out = rig.run("land", DOTFILES_LAND_MACOS_JOB=macos_job(rig),
                   PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
     assert out.returncode == 1, out.stdout + out.stderr
@@ -2597,7 +2599,7 @@ def test_nightly_audits_every_suite_in_a_fresh_clone_of_the_applied_commit(rig):
     assert "RUN_MUTANTS" not in audit["env"]
     assert audit["isolated"] == 1
     assert os.path.dirname(audit["python"]) == "/usr/bin", "the system's Python, not one from PATH"
-    assert audit["argv"] == [str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"),
+    assert audit["argv"] == [str(clone / source_path("private_dot_local") / "bin" / "executable_verify-task-io"),
                              "--workspace", str(clone)]
     assert not (clone / "stale").exists(), "the clone is fresh"
     head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True,
@@ -3127,7 +3129,7 @@ def test_nightly_writes_started_before_it_reads_the_record(rig):
     rig.alert_stub()
     out = rig.nightly(**RUN_ID_1)
     assert out.returncode == 0, out.stdout + out.stderr
-    ledger = rig.src / "private_dot_local" / "bin" / "executable_apply-status"
+    ledger = rig.src / source_path("private_dot_local") / "bin" / "executable_apply-status"
     ledger.write_text(f"import time\nopen({str(rig.rec / 'asked')!r}, 'w').close()\ntime.sleep(60)\n")
     with running_nightly(rig) as proc:
         assert rig.wait_for(rig.rec / "asked")
@@ -3208,7 +3210,7 @@ def test_nightly_starts_from_an_installed_path_and_ignores_what_a_session_writes
     for name in ("apply-status", "repo-read"):
         shutil.copy(SRC / source_path("private_dot_local") / "bin" / f"executable_{name}", tools / name)
     # Nor does the checkout's own copy of that reader answer.
-    (rig.src / "private_dot_local" / "bin" / "executable_apply-status").write_text("raise SystemExit(98)\n")
+    (rig.src / source_path("private_dot_local") / "bin" / "executable_apply-status").write_text("raise SystemExit(98)\n")
     old = rig.run("nightly", **cache)
     assert old.returncode == 99, "the control: started from the source, a session's edit is what runs"
     out = subprocess.run([sys.executable, str(installed), "nightly"], capture_output=True, text=True,
@@ -3220,7 +3222,7 @@ def test_nightly_starts_from_an_installed_path_and_ignores_what_a_session_writes
     [uncached] = run_many_calls(rig)
     assert uncached["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
     [audit] = audit_calls(rig)
-    assert audit["argv"][0] == str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"), \
+    assert audit["argv"][0] == str(clone / source_path("private_dot_local") / "bin" / "executable_verify-task-io"), \
         "the audit is the clone's, committed as applied"
     assert "DOTFILES_NIGHTLY_SOURCE" not in audit["env"], "the clone's run works on the clone"
     assert (clone / "tests" / "apply-suites.py").read_text() != "raise SystemExit(99)\n"

@@ -40,6 +40,18 @@ OWN = ("test-source-paths.py", "source_dir.py", "apply-suites.py")
 LANDS = re.compile(r"(?!\.chezmoiroot\b)(?:(?:dot|private|run|symlink|modify|create|exact|readonly|encrypted|empty|"
                    r"remove)_|\.chezmoi)[^/]*")
 
+
+def lands(path):
+    """Does PATH, from the checkout's top or from the source folder, name what chezmoi reads? The
+    source folder's own name counts too: it is typed nowhere but in source_dir.py."""
+    parts = path.rstrip("/").split("/")
+    if SOURCE_DIR and parts[0] == SOURCE_DIR:
+        parts = parts[1:]
+        if not parts:
+            return True
+    return LANDS.fullmatch(parts[0]) is not None
+
+
 # Why a path is typed: it is not this checkout's.
 MADE_UP = "written into the suite's own made-up repository"
 NAME = "a file's own name, compared as a name: moving the folder does not change it"
@@ -47,7 +59,7 @@ NAME = "a file's own name, compared as a name: moving the folder does not change
 # suite -> {path: why it is typed}
 EXCEPTIONS = {
     "test-apply-suites.py": dict.fromkeys(
-        (".chezmoidata.yaml", ".chezmoidata/", ".chezmoiignore", "dot_claude/tooling.md"), MADE_UP),
+        (".chezmoidata.yaml", ".chezmoidata/", ".chezmoiignore"), MADE_UP),
     "test-coverage-map.py": dict.fromkeys(("private_dot_local", "private_dot_local/bin"), MADE_UP),
     "test-first-seats.py": {".chezmoi.toml.tmpl": NAME},
     "test-install-test-gate.sh": dict.fromkeys(("private_dot_local/", "private_dot_local", "dot_config"), MADE_UP),
@@ -57,12 +69,11 @@ EXCEPTIONS = {
     "test-nested-data-cli.py": dict.fromkeys(
         (".chezmoiignore", ".chezmoiremove", ".chezmoi.toml.tmpl", ".chezmoidata.yaml", ".chezmoitemplates",
          ".chezmoidata"), MADE_UP),
-    "test-overlay-checks.py": dict.fromkeys((".chezmoiignore", "dot_claude/"), MADE_UP),
+    "test-overlay-checks.py": dict.fromkeys((".chezmoiignore", ".chezmoiremove", "dot_claude/", "home/dot_claude/"), MADE_UP),
     "test-overlay-doctor.sh": {"private_dot_local": MADE_UP},
-    "test-pre-commit-trigger.sh": dict.fromkeys(
-        ("dot_claude/modify_settings.json.tmpl", "dot_gitconfig", "dot_zshrc.tmpl", ".chezmoi.toml.tmpl"), MADE_UP),
     "test-publish-check.sh": dict.fromkeys(
-        (".chezmoiignore", "dot_claude/tooling.md", "dot_claude", "private_dot_local"), MADE_UP),
+        (".chezmoiignore", "dot_claude/tooling.md", "dot_claude", "private_dot_local", "home/.chezmoiignore",
+         "home/dot_claude/tooling.md", "home/dot_claude", "home/private_dot_local"), MADE_UP),
     "test-suite-map.py": dict.fromkeys(("private_dot_local", "private_dot_local/bin"), MADE_UP),
 }
 
@@ -129,7 +140,7 @@ def descended(node):
     asked |= {id(n) for call in calls if called(call) in COPIERS for arg in call.args for n in ast.walk(arg)}
     return any((isinstance(n, ast.Call) and called(n) == "source_path")
                or (isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in asked
-                   and n.value.strip("/") not in ("", ".", "..", "../.."))
+                   and n.value.strip("/") not in ("", ".", "..", "../..", SOURCE_DIR))
                for n in ast.walk(node))
 
 
@@ -185,7 +196,7 @@ def python_findings(text, names):
         path = node.value.lstrip("/")
         while path.startswith("../"):
             path = path[3:]
-        if not LANDS.fullmatch(path.split("/")[0]):
+        if not lands(path):
             continue
         base = base_of(node, parents)
         if rooted(base, roots) and not descended(base) if base is not None else known(path, names):
@@ -193,12 +204,20 @@ def python_findings(text, names):
     return found
 
 
+def below_source(path):
+    """PATH as named from the source folder, a run script without the scripts folder, like deployed()."""
+    for head in (SOURCE_DIR, SCRIPTS_DIR):
+        if head and path.startswith(head + "/") and (head == SOURCE_DIR or path.startswith(head + "/run_")):
+            path = path[len(head) + 1:]
+    return path
+
+
 def known(path, names):
     """Does PATH, standing alone, name a tracked file or folder, or a glob below one?"""
     parts = path.rstrip("/").split("/")
     if "*" in path:
         parts = parts[:next(n for n, part in enumerate(parts) if "*" in part)]
-    return "/".join(parts) in names
+    return below_source("/".join(parts)) in names
 
 
 # --- shell --------------------------------------------------------------------------------------
@@ -250,13 +269,13 @@ def shell_findings(text, names):
     for n, line in shell_lines(text):
         at = {}
         for m in joined.finditer(line):
-            if LANDS.fullmatch(m[1].split("/")[0]):
+            if lands(m[1]):
                 at[m.start(1)] = m[1]
         messages = [q.span() for q in QUOTED.finditer(line)
                     if re.search(r"\s", q[0]) and "$(" not in q[0]]
         for m in bare.finditer(line):
             path = m[1].rstrip("/")
-            if known(path, names) and LANDS.fullmatch(path.split("/")[0]) and not any(
+            if known(path, names) and lands(path) and not any(
                     a <= m.start(1) < b for a, b in messages):
                 at[m.start(1)] = m[1]
         found += [(n, path, col) for col, path in sorted(at.items())]
@@ -278,6 +297,11 @@ PLANTED = {
                         'open(os.path.join(root, "dot_claude", "x"))\n',
     **{"planted-%s.py" % name: 'tree = %s(tmp_path / "tree")\ncat(tree / "dot_config/x")\n' % name
        for name in ("source_copy", "scratch_source", "clone_base", "fixture_repository")},
+    # The source folder typed with the path, in one string or in two.
+    "planted-home.py": 'HERE = Path(__file__).parent\ncat(HERE.parent / "home" / "dot_claude" / "x")\n',
+    "planted-home-string.py": 'HERE = Path(__file__).parent\ncat(HERE.parent / "home/dot_claude/x")\n',
+    "planted-home.sh": 'root=$(cd "$(dirname "$0")/.." && pwd)\ncat "$root/home/.chezmoiscripts/run_after_x.sh"\n',
+    "planted-home-bare.sh": 'git add home/dot_config\n',
     "planted-zsh.sh": 'HERE=${0:A:h}\nsrc=$(cd "$HERE/.." && pwd)\ncat "$src/dot_x"\n',
 }
 CLEAN = {
@@ -303,12 +327,13 @@ def main():
         if suite.suffix not in (".py", ".sh") or suite.name in OWN:
             continue
         for line, path in findings(suite.name, suite.read_text(encoding="utf-8"), names):
+            inner = below_source(path)
             if path in EXCEPTIONS.get(suite.name, {}):
                 used.add((suite.name, path))
                 continue
-            var, arg = ("SCRIPTS_DIR", " scripts") if path.startswith("run_") else ("SOURCE_DIR", "")
-            how = ('source_path("%s")' % path if suite.suffix == ".py"
-                   else '"$root/${%s}%s" after %s=$(python3 "$root/tests/source_dir.py"%s)' % (var, path, var, arg))
+            var, arg = ("SCRIPTS_DIR", " scripts") if inner.startswith("run_") else ("SOURCE_DIR", "")
+            how = ('source_path("%s")' % inner if suite.suffix == ".py"
+                   else '"$root/${%s}%s" after %s=$(python3 "$root/tests/source_dir.py"%s)' % (var, inner, var, arg))
             bad.append("tests/%s:%d types %s: write %s" % (suite.name, line, path, how))
     bad += ["EXCEPTIONS lists %s for %s, which types it no more: drop the line" % (p, s)
             for s, paths in EXCEPTIONS.items() for p in paths if (s, p) not in used]

@@ -47,8 +47,8 @@
 
 # --- the shared core: what every suite runs through -------------------------------------------
 core tests/git-isolate.sh tests/git-isolated.gitconfig
-core tests/small_env.py tests/source_dir.py
-core private_dot_local/bin/executable_install-test-gate private_dot_local/bin/executable_git-staged-run
+core .chezmoiroot tests/small_env.py tests/source_dir.py
+core home/private_dot_local/bin/executable_install-test-gate home/private_dot_local/bin/executable_git-staged-run
 
 # --- the slow tier: left to `land` by the commit hook ---------------------------------------------
 # One line per measurement, the seconds and where they were measured above it (Nx's profile of an
@@ -187,14 +187,14 @@ env test-zshrc-omz-cache.py     ZSHRC_SUITE_OMZ_FILE
 env test-entry-runs-nothing.py  ZSHRC_SUITE_OMZ_FILE
 
 # --- whole-tree checks -------------------------------------------------------------------------
-tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/**
-tree test-python39-syntax.sh    dot_* dot_*/** private_*/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
-tree test-portability-lint.sh   private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map tests/fixtures/leak-guard/grep-skips-invalid-utf8 tests/fixtures/fleet-readout/*.svg
-tree test-tooling-inventory.sh  private_dot_local/bin/**
+tree test-shell-parse.sh        setup/** tests/*.sh home/private_dot_local/bin/**
+tree test-python39-syntax.sh    home/dot_* home/dot_*/** home/private_*/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
+tree test-portability-lint.sh   home/private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map tests/fixtures/leak-guard/grep-skips-invalid-utf8 tests/fixtures/fleet-readout/*.svg
+tree test-tooling-inventory.sh  home/private_dot_local/bin/**
 tree test-repo-hygiene.sh       **
 tree test-named-commits.py     **
 tree test-coverage-map.py      **
-tree test-no-new-shell.py       private_dot_local/bin/** tests/**
+tree test-no-new-shell.py       home/private_dot_local/bin/** tests/**
 # Its scan for a test file that defines a mutant helper with no line in tests/mutants.map reads them all.
 tree test-mutant-text-check.py  tests/*.py tests/*.sh
 # chezmoi run against the whole source (a scratch copy of it, or the checkout itself) reads every
@@ -209,243 +209,243 @@ tree test-skill-page-check.py   **
 
 # --- the map, and the runs of the suites ---------------------------------------------------------
 test-coverage-map.py   tests/coverage.map tools/nx/suites.js setup/overlay-doctor
-refs test-coverage-map.py  setup/login-places setup/outside-denies private_dot_local/bin/executable_fleet-canonicals-queue
+refs test-coverage-map.py  setup/login-places setup/outside-denies home/private_dot_local/bin/executable_fleet-canonicals-queue
 test-skill-page-check.py  setup/skill-page-check .skill-page-limits
 test-small-env.py      tests/small_env.py tests/seed-uv-cache.py tests/coverage.map tests/test-zshrc-omz-cache.py tests/test-worktrees-subvolume.py tests/test-mise-installed.py tests/test-mise-strict.py tests/test-wt-fetch-base.sh
-test-apply-suites.py   tests/apply-suites.py tests/test-chezmoi-skips-worktrees.py tests/seed-uv-cache.py tests/pre-apply.sh tests/post-apply.sh .chezmoi.toml.tmpl private_dot_local/bin/executable_apply-status private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl private_Library/LaunchAgents/local.dotfiles.nightly-audit.plist.tmpl .chezmoiignore tests/source_copy.py setup/publish-check tools/nx/suites.js private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_install-test-gate private_dot_local/bin/executable_git-staged-run private_dot_local/bin/executable_repo-read run_onchange_after_start-user-timers.sh.tmpl dot_config/systemd/user/disk-audit.service dot_config/systemd/user/disk-audit.timer dot_config/systemd/user/machine-snapshot.service dot_config/systemd/user/machine-snapshot.timer .chezmoidata.yaml .chezmoidata/*
-test-apply-status.py   private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_land private_dot_local/bin/executable_repo-read
-test-local-context-sync.py   private_dot_local/bin/executable_local-context-sync   .chezmoiignore   overlay-skeleton/dot-chezmoiignore.example   private_dot_local/bin/executable_repo-read
-test-local-context-sync-repo-read.py   private_dot_local/bin/executable_local-context-sync   private_dot_local/bin/executable_repo-read
+test-apply-suites.py   tests/apply-suites.py tests/test-chezmoi-skips-worktrees.py tests/seed-uv-cache.py tests/pre-apply.sh tests/post-apply.sh home/.chezmoi.toml.tmpl home/private_dot_local/bin/executable_apply-status home/private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl home/dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl home/private_Library/LaunchAgents/local.dotfiles.nightly-audit.plist.tmpl home/.chezmoiignore tests/source_copy.py setup/publish-check tools/nx/suites.js home/private_dot_local/bin/executable_fleet-slot home/private_dot_local/bin/executable_install-test-gate home/private_dot_local/bin/executable_git-staged-run home/private_dot_local/bin/executable_repo-read home/.chezmoiscripts/run_onchange_after_start-user-timers.sh.tmpl home/dot_config/systemd/user/disk-audit.service home/dot_config/systemd/user/disk-audit.timer home/dot_config/systemd/user/machine-snapshot.service home/dot_config/systemd/user/machine-snapshot.timer home/.chezmoidata.yaml home/.chezmoidata/*
+test-apply-status.py   home/private_dot_local/bin/executable_apply-status home/private_dot_local/bin/executable_land home/private_dot_local/bin/executable_repo-read
+test-local-context-sync.py   home/private_dot_local/bin/executable_local-context-sync   home/.chezmoiignore   overlay-skeleton/dot-chezmoiignore.example   home/private_dot_local/bin/executable_repo-read
+test-local-context-sync-repo-read.py   home/private_dot_local/bin/executable_local-context-sync   home/private_dot_local/bin/executable_repo-read
 # The installed mise, checked at every apply where mise is active. It checks the machine, reading no
 # source file but itself and the SOPS drop-in its plants carry, and Nx never caches it
 # (tools/nx/suites.js, UNCACHED).
-test-mise-installed.py tests/test-mise-installed.py dot_config/mise/conf.d/20-sops.toml
+test-mise-installed.py tests/test-mise-installed.py home/dot_config/mise/conf.d/20-sops.toml
 # mise's strict setup, checked at every apply where a domain turned it on (miseStrict). Like the
 # suite above it checks the machine and is never cached; its plants carry the strict drop-in, and it
 # runs its probes through the suite above's scratch world.
-test-mise-strict.py    tests/test-mise-installed.py dot_config/mise/conf.d/30-strict.toml
+test-mise-strict.py    tests/test-mise-installed.py home/dot_config/mise/conf.d/30-strict.toml
 
 # --- tools: private_dot_local/bin --------------------------------------------------------------
-test-adr-lint.sh                    private_dot_local/bin/executable_adr-lint
-test-alert-digest.sh                private_dot_local/bin/executable_alert-digest
-test-bing-webmaster.py              private_dot_local/bin/executable_bing-webmaster
-test-cache-denies.py                dot_claude/modify_settings.json.tmpl run_after_create-sandbox-deny-dirs.sh.tmpl dot_zshenv.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
-test-cache-deny-rename.py           dot_claude/modify_settings.json.tmpl
-test-start-rows.py                  dot_claude/modify_settings.json.tmpl dot_config/systemd/user/** private_Library/LaunchAgents/* .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
+test-adr-lint.sh                    home/private_dot_local/bin/executable_adr-lint
+test-alert-digest.sh                home/private_dot_local/bin/executable_alert-digest
+test-bing-webmaster.py              home/private_dot_local/bin/executable_bing-webmaster
+test-cache-denies.py                home/dot_claude/modify_settings.json.tmpl home/.chezmoiscripts/run_after_create-sandbox-deny-dirs.sh.tmpl home/dot_zshenv.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/source_copy.py
+test-cache-deny-rename.py           home/dot_claude/modify_settings.json.tmpl
+test-start-rows.py                  home/dot_claude/modify_settings.json.tmpl home/dot_config/systemd/user/** home/private_Library/LaunchAgents/* home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/source_copy.py
 refs test-cache-deny-rename.py      tools/nx/suites.js
-test-chezmoi-overlay.sh             private_dot_local/bin/executable_chezmoi-overlay dot_zshrc.tmpl
-test-pre-commit-sandbox-sync.py     private_dot_local/bin/executable_pre-commit-sandbox-sync
-test-pre-commit-rebuild.py          private_dot_local/bin/executable_pre-commit-rebuild
-test-claude-hooks-switch.py         dot_claude/modify_settings.json.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** setup/overlay-doctor dot_claude/tooling-reference.md tests/source_copy.py
-test-claude-context-probe.sh        private_dot_local/bin/executable_claude-context-probe
-test-claude-context-probe-fleet.sh  private_dot_local/bin/executable_claude-context-probe
-test-claude-context-probe-subagent.py  private_dot_local/bin/executable_claude-context-probe private_dot_local/bin/executable_claude-dispatch-hook dot_config/handing-over-work/forms.json
-test-claude-dispatch-hook.sh        private_dot_local/bin/executable_claude-dispatch-hook dot_config/handing-over-work/forms.json
-test-claude-mask-sweep.sh           private_dot_local/bin/executable_claude-mask-sweep
-test-claude-project-settings.sh     private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read
-test-claude-project-settings-inert.py private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_repo-read
-test-claude-scratch-hook.sh         private_dot_local/bin/executable_claude-scratch-hook
-test-claude-trust-check.sh          private_dot_local/bin/executable_claude-trust-check private_dot_local/bin/executable_fleet-decl
-test-claude-usage-report.sh         private_dot_local/bin/executable_claude-usage-report private_dot_local/bin/executable_repo-read
-test-claude-usage-report-read.py     private_dot_local/bin/executable_claude-usage-report private_dot_local/bin/executable_repo-read
-test-claude-usage-report-sessions.py private_dot_local/bin/executable_claude-usage-report private_dot_local/bin/executable_repo-read
-test-claude-usage-report-phases.py   private_dot_local/bin/executable_claude-usage-report private_dot_local/bin/executable_repo-read
-test-claude-usage-report-join.py     private_dot_local/bin/executable_claude-usage-report private_dot_local/bin/executable_repo-read
-test-claude-usage-override.py       private_dot_local/bin/executable_claude-usage-override
-test-claude-worklog-hook.sh         private_dot_local/bin/executable_claude-worklog-hook
-test-claude-mise-path-hook.py       private_dot_local/bin/executable_claude-mise-path-hook
-test-mise-fixture-guard.py          private_dot_local/libexec/executable_mise-fixture-guard private_dot_local/bin/executable_claude-mise-path-hook
-test-claude-message-stamp-hook.py   private_dot_local/bin/executable_claude-message-stamp-hook dot_claude/modify_settings.json.tmpl
-test-claude-worktree-hook.sh        private_dot_local/bin/executable_claude-worktree-hook
-test-comment-lint.sh                private_dot_local/bin/executable_comment-lint
-test-repo-hygiene.sh                private_dot_local/bin/executable_comment-lint .chezmoiignore package.json package-lock.json nx.json mise.toml
-test-context-footprint.sh           private_dot_local/bin/executable_context-footprint
-test-context-lint.sh                private_dot_local/bin/executable_context-lint
-test-doc-lint.sh                    private_dot_local/bin/executable_doc-lint
-test-doc-lint-labels.py             private_dot_local/bin/executable_doc-lint
-test-doc-lint-frozen.py             private_dot_local/bin/executable_doc-lint
-test-prose-lint.py                  private_dot_local/bin/executable_prose-lint
-test-fixed-python.py                private_dot_local/bin/executable_bing-webmaster private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_git-branch-gone private_dot_local/bin/executable_land private_dot_local/bin/executable_loop-time private_dot_local/bin/executable_prose-lint private_dot_local/bin/executable_seam-probe private_dot_local/bin/executable_verify-task-io private_dot_local/bin/executable_python39-lint dot_config/fleet/toolchain.toml
+test-chezmoi-overlay.sh             home/private_dot_local/bin/executable_chezmoi-overlay home/dot_zshrc.tmpl
+test-pre-commit-sandbox-sync.py     home/private_dot_local/bin/executable_pre-commit-sandbox-sync
+test-pre-commit-rebuild.py          home/private_dot_local/bin/executable_pre-commit-rebuild
+test-claude-hooks-switch.py         home/dot_claude/modify_settings.json.tmpl home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** setup/overlay-doctor home/dot_claude/tooling-reference.md tests/source_copy.py
+test-claude-context-probe.sh        home/private_dot_local/bin/executable_claude-context-probe
+test-claude-context-probe-fleet.sh  home/private_dot_local/bin/executable_claude-context-probe
+test-claude-context-probe-subagent.py  home/private_dot_local/bin/executable_claude-context-probe home/private_dot_local/bin/executable_claude-dispatch-hook home/dot_config/handing-over-work/forms.json
+test-claude-dispatch-hook.sh        home/private_dot_local/bin/executable_claude-dispatch-hook home/dot_config/handing-over-work/forms.json
+test-claude-mask-sweep.sh           home/private_dot_local/bin/executable_claude-mask-sweep
+test-claude-project-settings.sh     home/private_dot_local/bin/executable_claude-project-settings home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_repo-read
+test-claude-project-settings-inert.py home/private_dot_local/bin/executable_claude-project-settings home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_sandbox-grants home/private_dot_local/bin/executable_repo-read
+test-claude-scratch-hook.sh         home/private_dot_local/bin/executable_claude-scratch-hook
+test-claude-trust-check.sh          home/private_dot_local/bin/executable_claude-trust-check home/private_dot_local/bin/executable_fleet-decl
+test-claude-usage-report.sh         home/private_dot_local/bin/executable_claude-usage-report home/private_dot_local/bin/executable_repo-read
+test-claude-usage-report-read.py     home/private_dot_local/bin/executable_claude-usage-report home/private_dot_local/bin/executable_repo-read
+test-claude-usage-report-sessions.py home/private_dot_local/bin/executable_claude-usage-report home/private_dot_local/bin/executable_repo-read
+test-claude-usage-report-phases.py   home/private_dot_local/bin/executable_claude-usage-report home/private_dot_local/bin/executable_repo-read
+test-claude-usage-report-join.py     home/private_dot_local/bin/executable_claude-usage-report home/private_dot_local/bin/executable_repo-read
+test-claude-usage-override.py       home/private_dot_local/bin/executable_claude-usage-override
+test-claude-worklog-hook.sh         home/private_dot_local/bin/executable_claude-worklog-hook
+test-claude-mise-path-hook.py       home/private_dot_local/bin/executable_claude-mise-path-hook
+test-mise-fixture-guard.py          home/private_dot_local/libexec/executable_mise-fixture-guard home/private_dot_local/bin/executable_claude-mise-path-hook
+test-claude-message-stamp-hook.py   home/private_dot_local/bin/executable_claude-message-stamp-hook home/dot_claude/modify_settings.json.tmpl
+test-claude-worktree-hook.sh        home/private_dot_local/bin/executable_claude-worktree-hook
+test-comment-lint.sh                home/private_dot_local/bin/executable_comment-lint
+test-repo-hygiene.sh                home/private_dot_local/bin/executable_comment-lint home/.chezmoiignore package.json package-lock.json nx.json mise.toml
+test-context-footprint.sh           home/private_dot_local/bin/executable_context-footprint
+test-context-lint.sh                home/private_dot_local/bin/executable_context-lint
+test-doc-lint.sh                    home/private_dot_local/bin/executable_doc-lint
+test-doc-lint-labels.py             home/private_dot_local/bin/executable_doc-lint
+test-doc-lint-frozen.py             home/private_dot_local/bin/executable_doc-lint
+test-prose-lint.py                  home/private_dot_local/bin/executable_prose-lint
+test-fixed-python.py                home/private_dot_local/bin/executable_bing-webmaster home/private_dot_local/bin/executable_fleet-slot home/private_dot_local/bin/executable_fleet-wait home/private_dot_local/bin/executable_git-branch-gone home/private_dot_local/bin/executable_land home/private_dot_local/bin/executable_loop-time home/private_dot_local/bin/executable_prose-lint home/private_dot_local/bin/executable_seam-probe home/private_dot_local/bin/executable_verify-task-io home/private_dot_local/bin/executable_python39-lint home/dot_config/fleet/toolchain.toml
 tree test-fixed-python.py           **
-test-first-seats.py                 overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check docs/reference/starting-an-organization.md docs/reference/fleet-sessions.md private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_repo-read private_dot_local/share/fleet-canonicals/seat-lines.md private_dot_local/share/fleet-canonicals/help.txt setup/login-places setup/outside-denies
-test-fleet-canonicals.py            private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-access.py     private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue tests/test-fleet-canonicals.py private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-bounds.sh     private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-help.py       private_dot_local/bin/executable_fleet-canonicals private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_fleet-canonicals-queue
-test-fleet-canonicals-leave.py      private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read
-test-sandbox-route-scan.py   private_dot_local/bin/executable_sandbox-route-scan
-test-fleet-canonicals-launch-settings.py    private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue tests/test-fleet-canonicals.py private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-mcp.py        private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue tests/test-fleet-canonicals.py private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-update-order.py    private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue tests/test-fleet-canonicals.py dot_config/handing-over-work/forms.json private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-activity.py   private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override private_dot_local/bin/executable_claude-dispatch-hook tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-one-bad-request.py   private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override private_dot_local/bin/executable_claude-dispatch-hook tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py private_dot_local/bin/executable_ntfy-inbox private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-idle.py       private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override private_dot_local/bin/executable_claude-dispatch-hook tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py private_dot_local/bin/executable_land private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-orders.py     private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override private_dot_local/bin/executable_claude-dispatch-hook tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-override.py    private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-place.sh      private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_commit-msg-lint dot_config/handing-over-work/forms.json private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-links.py      private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_repo-read
-test-fleet-canonicals-lines.py      private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/share/fleet-canonicals/seat-lines.md tests/test-fleet-canonicals.py private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_fleet-canonicals-queue
-test-fleet-canonicals-requests.py   private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override private_dot_local/bin/executable_claude-dispatch-hook private_dot_local/bin/executable_claude-trust-check tests/test-fleet-canonicals-activity.py private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox dot_config/handing-over-work/forms.json private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read tests/test-fleet-canonicals-one-bad-request.py
-test-fleet-canonicals-watch.py      private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override private_dot_local/bin/executable_claude-dispatch-hook private_dot_local/bin/executable_claude-trust-check private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox dot_config/handing-over-work/forms.json tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py dot_config/systemd/user/fleet-canonicals-snapshot.service.tmpl private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read
-test-fleet-decl.sh                  private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_repo-read
-test-fleet-decl-seats.py            private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_repo-read
+test-first-seats.py                 overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check docs/reference/starting-an-organization.md docs/reference/fleet-sessions.md home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_repo-read home/private_dot_local/share/fleet-canonicals/seat-lines.md home/private_dot_local/share/fleet-canonicals/help.txt setup/login-places setup/outside-denies
+test-fleet-canonicals.py            home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/share/fleet-canonicals/help.txt home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-access.py     home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue tests/test-fleet-canonicals.py home/private_dot_local/share/fleet-canonicals/help.txt home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-bounds.sh     home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-help.py       home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/share/fleet-canonicals/help.txt home/private_dot_local/bin/executable_repo-read home/private_dot_local/bin/executable_fleet-canonicals-queue
+test-fleet-canonicals-leave.py      home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-stop tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py home/private_dot_local/share/fleet-canonicals/help.txt home/private_dot_local/bin/executable_repo-read
+test-sandbox-route-scan.py   home/private_dot_local/bin/executable_sandbox-route-scan
+test-fleet-canonicals-launch-settings.py    home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue tests/test-fleet-canonicals.py home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-mcp.py        home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue tests/test-fleet-canonicals.py home/private_dot_local/share/fleet-canonicals/help.txt home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-update-order.py    home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue tests/test-fleet-canonicals.py home/dot_config/handing-over-work/forms.json home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-activity.py   home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_claude-usage-override home/private_dot_local/bin/executable_claude-dispatch-hook tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py home/private_dot_local/bin/executable_fleet-wait home/private_dot_local/bin/executable_ntfy-inbox home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-one-bad-request.py   home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_claude-usage-override home/private_dot_local/bin/executable_claude-dispatch-hook tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py home/private_dot_local/bin/executable_ntfy-inbox home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-idle.py       home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_claude-usage-override home/private_dot_local/bin/executable_claude-dispatch-hook tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py home/private_dot_local/bin/executable_land home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-orders.py     home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_claude-usage-override home/private_dot_local/bin/executable_claude-dispatch-hook tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-override.py    home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py home/private_dot_local/share/fleet-canonicals/help.txt home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-place.sh      home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_commit-msg-lint home/dot_config/handing-over-work/forms.json home/private_dot_local/share/fleet-canonicals/help.txt home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-links.py      home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_repo-read
+test-fleet-canonicals-lines.py      home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/share/fleet-canonicals/seat-lines.md tests/test-fleet-canonicals.py home/private_dot_local/bin/executable_repo-read home/private_dot_local/bin/executable_fleet-canonicals-queue
+test-fleet-canonicals-requests.py   home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_claude-usage-override home/private_dot_local/bin/executable_claude-dispatch-hook home/private_dot_local/bin/executable_claude-trust-check tests/test-fleet-canonicals-activity.py home/private_dot_local/bin/executable_fleet-wait home/private_dot_local/bin/executable_ntfy-inbox home/dot_config/handing-over-work/forms.json home/private_dot_local/share/fleet-canonicals/help.txt home/private_dot_local/bin/executable_repo-read tests/test-fleet-canonicals-one-bad-request.py
+test-fleet-canonicals-watch.py      home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_claude-usage-override home/private_dot_local/bin/executable_claude-dispatch-hook home/private_dot_local/bin/executable_claude-trust-check home/private_dot_local/bin/executable_fleet-wait home/private_dot_local/bin/executable_ntfy-inbox home/dot_config/handing-over-work/forms.json tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py home/dot_config/systemd/user/fleet-canonicals-snapshot.service.tmpl home/private_dot_local/share/fleet-canonicals/help.txt home/private_dot_local/bin/executable_repo-read
+test-fleet-decl.sh                  home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_repo-read
+test-fleet-decl-seats.py            home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_repo-read
 # fleet-repo runs fleet-decl from beside itself, and git-clone-worktree runs fleet-repo the same way.
-test-fleet-repo.sh                  private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume private_dot_local/bin/executable_repo-read tests/contain_stand_in.py
-test-fleet-repo-status.py           private_dot_local/bin/executable_fleet-repo
-test-fleet-repo-update.py           private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_worktrees-subvolume private_dot_local/bin/executable_fleet-canonicals tests/contain_stand_in.py
-test-fleet-repo-contain.py          private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_worktrees-subvolume tests/contain_stand_in.py tests/test-fleet-repo-update.py
-test-fleet-readout-unlanded.py       private_dot_local/bin/executable_fleet-readout private_dot_local/bin/executable_git-branch-gone private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_land private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_wt-fetch-base
-test-fleet-readout.py                private_dot_local/bin/executable_fleet-readout private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl dot_config/handing-over-work/forms.json tests/fixtures/fleet-readout/*
-test-git-clone-worktree.sh          private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
-test-worktree-post-create.sh        private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
-test-git-ai-coauthor.sh             private_dot_local/bin/executable_git-ai-coauthor dot_gitconfig
-test-commit-msg-lint.py             private_dot_local/bin/executable_commit-msg-lint private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig tests/fixtures/commit-msg-lint/*
-test-git-conflict-markers.py        private_dot_local/bin/executable_git-conflict-markers private_dot_local/bin/executable_hook-launcher dot_gitconfig
-test-git-large-files.py            private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_land dot_gitconfig
-test-git-lockfile-lint.py           private_dot_local/bin/executable_git-lockfile-lint private_dot_local/bin/executable_hook-launcher dot_gitconfig package.json package-lock.json
-test-git-secret-scan.sh             private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
-test-git-secret-scan-scope.py       private_dot_local/bin/executable_git-secret-scan private_dot_local/share/git-secret-scan/executable_merge-filter private_dot_local/share/git-secret-scan/executable_rule-allowances private_dot_local/bin/executable_hook-launcher dot_config/gitleaks/floor.toml dot_gitconfig
-test-guards-at-commit-msg.py        private_dot_local/bin/executable_git-secret-scan private_dot_local/share/git-secret-scan/executable_merge-filter private_dot_local/share/git-secret-scan/executable_rule-allowances private_dot_local/bin/executable_hook-launcher dot_config/gitleaks/floor.toml dot_gitconfig
-test-guards-at-commit-msg.py        private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
-test-git-snapshot.sh                private_dot_local/bin/executable_git-snapshot private_dot_local/bin/executable_repo-read
-test-git-snapshot-safe.py           private_dot_local/bin/executable_git-snapshot private_dot_local/bin/executable_repo-read
-test-git-staged-run.py             private_dot_local/bin/executable_git-staged-run
-test-hc-status.sh                   private_dot_local/bin/executable_hc-status tests/stub-hc-server.py
+test-fleet-repo.sh                  home/private_dot_local/bin/executable_fleet-repo home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_worktrees-subvolume home/private_dot_local/bin/executable_repo-read tests/contain_stand_in.py
+test-fleet-repo-status.py           home/private_dot_local/bin/executable_fleet-repo
+test-fleet-repo-update.py           home/private_dot_local/bin/executable_fleet-repo home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_repo-read home/private_dot_local/bin/executable_worktrees-subvolume home/private_dot_local/bin/executable_fleet-canonicals tests/contain_stand_in.py
+test-fleet-repo-contain.py          home/private_dot_local/bin/executable_fleet-repo home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_repo-read home/private_dot_local/bin/executable_worktrees-subvolume tests/contain_stand_in.py tests/test-fleet-repo-update.py
+test-fleet-readout-unlanded.py       home/private_dot_local/bin/executable_fleet-readout home/private_dot_local/bin/executable_git-branch-gone home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_land home/private_dot_local/bin/executable_worktree-removable home/private_dot_local/bin/executable_repo-read home/private_dot_local/bin/executable_wt-fetch-base
+test-fleet-readout.py                home/private_dot_local/bin/executable_fleet-readout home/private_dot_local/bin/executable_register home/private_dot_local/bin/executable_fleet-decl home/dot_config/handing-over-work/forms.json tests/fixtures/fleet-readout/*
+test-git-clone-worktree.sh          home/private_dot_local/bin/executable_git-clone-worktree home/private_dot_local/bin/executable_fleet-repo home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_worktrees-subvolume
+test-worktree-post-create.sh        home/private_dot_local/bin/executable_git-clone-worktree home/private_dot_local/bin/executable_fleet-repo home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_worktrees-subvolume
+test-git-ai-coauthor.sh             home/private_dot_local/bin/executable_git-ai-coauthor home/dot_gitconfig
+test-commit-msg-lint.py             home/private_dot_local/bin/executable_commit-msg-lint home/private_dot_local/bin/executable_hook-launcher home/private_dot_local/bin/executable_fleet-decl home/dot_gitconfig tests/fixtures/commit-msg-lint/*
+test-git-conflict-markers.py        home/private_dot_local/bin/executable_git-conflict-markers home/private_dot_local/bin/executable_hook-launcher home/dot_gitconfig
+test-git-large-files.py            home/private_dot_local/bin/executable_git-large-files home/private_dot_local/bin/executable_hook-launcher home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_land home/dot_gitconfig
+test-git-lockfile-lint.py           home/private_dot_local/bin/executable_git-lockfile-lint home/private_dot_local/bin/executable_hook-launcher home/dot_gitconfig package.json package-lock.json
+test-git-secret-scan.sh             home/private_dot_local/bin/executable_git-secret-scan home/dot_config/gitleaks/floor.toml
+test-git-secret-scan-scope.py       home/private_dot_local/bin/executable_git-secret-scan home/private_dot_local/share/git-secret-scan/executable_merge-filter home/private_dot_local/share/git-secret-scan/executable_rule-allowances home/private_dot_local/bin/executable_hook-launcher home/dot_config/gitleaks/floor.toml home/dot_gitconfig
+test-guards-at-commit-msg.py        home/private_dot_local/bin/executable_git-secret-scan home/private_dot_local/share/git-secret-scan/executable_merge-filter home/private_dot_local/share/git-secret-scan/executable_rule-allowances home/private_dot_local/bin/executable_hook-launcher home/dot_config/gitleaks/floor.toml home/dot_gitconfig
+test-guards-at-commit-msg.py        home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_fleet-decl
+test-git-snapshot.sh                home/private_dot_local/bin/executable_git-snapshot home/private_dot_local/bin/executable_repo-read
+test-git-snapshot-safe.py           home/private_dot_local/bin/executable_git-snapshot home/private_dot_local/bin/executable_repo-read
+test-git-staged-run.py             home/private_dot_local/bin/executable_git-staged-run
+test-hc-status.sh                   home/private_dot_local/bin/executable_hc-status tests/stub-hc-server.py
 # hook-doctor's suite installs leak-guard, run-repo-gates, git-secret-scan, hook-launcher,
 # git-large-files, typo-lint and git-lockfile-lint from here.
-test-hook-doctor.sh                 private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_fleet-decl
-test-hook-doctor.sh                 private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher
-test-hook-doctor.sh                 private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
-test-hook-doctor.sh                 private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_git-lockfile-lint dot_gitconfig
-test-hook-doctor-chpwd.sh           .chezmoitemplates/zshrc.guard-check
+test-hook-doctor.sh                 home/private_dot_local/bin/executable_hook-doctor home/private_dot_local/bin/executable_fleet-decl
+test-hook-doctor.sh                 home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_run-repo-gates home/private_dot_local/bin/executable_hook-launcher
+test-hook-doctor.sh                 home/private_dot_local/bin/executable_git-secret-scan home/dot_config/gitleaks/floor.toml
+test-hook-doctor.sh                 home/private_dot_local/bin/executable_git-large-files home/private_dot_local/bin/executable_typo-lint home/private_dot_local/bin/executable_git-lockfile-lint home/dot_gitconfig
+test-hook-doctor-chpwd.sh           home/.chezmoitemplates/zshrc.guard-check
 # The prompt and the check on entry to a folder, against planted repositories.
-test-entry-runs-nothing.py          private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_us-spelling-lint private_dot_local/bin/executable_git-conflict-markers private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_git-toolchain-floor private_dot_local/bin/executable_git-lockfile-lint private_dot_local/bin/executable_commit-msg-lint private_dot_local/bin/executable_git-ai-coauthor .chezmoitemplates/zshrc.git-prompt .chezmoitemplates/zshrc.guard-check dot_zshrc.tmpl dot_gitconfig
-test-hook-launcher.py               private_dot_local/bin/executable_hook-launcher dot_gitconfig
-tree test-hook-launcher.py      private_dot_local/bin/** private_dot_local/share/git-secret-scan/**
-test-image-bump.py                  private_dot_local/bin/executable_image-bump
-test-install-claude-plugins.sh      private_dot_local/bin/executable_install-claude-plugins
-test-install-test-gate.sh           private_dot_local/bin/executable_install-test-gate overlay-skeleton/opt-in/run_onchange_install-test-gate.sh.tmpl.example
-test-pre-commit-trigger.sh          private_dot_local/bin/executable_install-test-gate run_onchange_install-git-hooks.sh.tmpl
-test-land.py                        private_dot_local/bin/executable_land private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
-test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land private_dot_local/bin/executable_repo-read
+test-entry-runs-nothing.py          home/private_dot_local/bin/executable_repo-read home/private_dot_local/bin/executable_hook-doctor home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_run-repo-gates home/private_dot_local/bin/executable_hook-launcher home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_us-spelling-lint home/private_dot_local/bin/executable_git-conflict-markers home/private_dot_local/bin/executable_git-large-files home/private_dot_local/bin/executable_typo-lint home/private_dot_local/bin/executable_git-toolchain-floor home/private_dot_local/bin/executable_git-lockfile-lint home/private_dot_local/bin/executable_commit-msg-lint home/private_dot_local/bin/executable_git-ai-coauthor home/.chezmoitemplates/zshrc.git-prompt home/.chezmoitemplates/zshrc.guard-check home/dot_zshrc.tmpl home/dot_gitconfig
+test-hook-launcher.py               home/private_dot_local/bin/executable_hook-launcher home/dot_gitconfig
+tree test-hook-launcher.py      home/private_dot_local/bin/** home/private_dot_local/share/git-secret-scan/**
+test-image-bump.py                  home/private_dot_local/bin/executable_image-bump
+test-install-claude-plugins.sh      home/private_dot_local/bin/executable_install-claude-plugins
+test-install-test-gate.sh           home/private_dot_local/bin/executable_install-test-gate overlay-skeleton/opt-in/run_onchange_install-test-gate.sh.tmpl.example
+test-pre-commit-trigger.sh          home/private_dot_local/bin/executable_install-test-gate home/.chezmoiscripts/run_onchange_after_install-git-hooks.sh.tmpl
+test-land.py                        home/private_dot_local/bin/executable_land home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_fleet-decl
+test-worktree-removable.py          home/private_dot_local/bin/executable_worktree-removable home/private_dot_local/bin/executable_land home/private_dot_local/bin/executable_repo-read
 # The text of the changelog's entries, in the root file and every monthly archive: only these two lines
 # name the changelog, so an edit to it re-runs none of the tools' other suites.
-test-changelog-rehearsal.py         CHANGELOG*.md private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_repo-read
+test-changelog-rehearsal.py         CHANGELOG*.md home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_repo-read
 test-changelog-entries.py           CHANGELOG*.md tests/test-sandbox-lock.py
 test-catching-up-section.py         CHANGELOG*.md
 test-seeing-points.py               docs/reference/private-layer.md docs/reference/architecture.md
 test-nested-data-cli.py             tests/apply-suites.py
 # The chezmoi on the machine, pinned: it skips a worktree under a dot folder (the guard above relies on it). `chezmoi --version` is an Nx runtime input of every suite, so an upgrade re-runs it.
 test-chezmoi-skips-worktrees.py     tests/test-chezmoi-skips-worktrees.py
-test-verify-task-io.py              private_dot_local/bin/executable_verify-task-io
-test-leak-guard.sh                  private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_hook-launcher tests/fixtures/leak-guard/grep-skips-invalid-utf8 dot_gitconfig
-test-leak-guard-push.py             private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl run_onchange_install-git-hooks.sh.tmpl
-test-leak-guard-perf.sh             private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
-test-lint-tasknames.sh              private_dot_local/bin/executable_lint-tasknames dot_claude/skills/naming-build-tasks/SKILL.md
-test-lint-tasknames-allowances.py  private_dot_local/bin/executable_lint-tasknames
-test-lint-tasknames-walk.py        private_dot_local/bin/executable_lint-tasknames package-lock.json package.json
-test-lint-tasknames-mise.py        private_dot_local/bin/executable_lint-tasknames
-test-lint-tasknames-staged.py      private_dot_local/bin/executable_lint-tasknames
-test-loop-time.py                   private_dot_local/bin/executable_loop-time private_dot_local/bin/executable_fleet-slot tests/own_process.py
-test-loop-declarations.py           private_dot_local/bin/executable_loop-time loops/*.toml tests/test-* tools/nx/suites.js
-test-machine-log.py                private_dot_local/bin/executable_machine-log .chezmoidata/sandbox-grants.toml dot_claude/tooling-reference.md
-test-seam-probe.py                  private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
-test-seam-probe-lifecycle.py        private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
-test-seam-probe-takeover.py         private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
-test-seam-probe-classify.py         private_dot_local/share/seam-probe/suites/session-lifecycle/classify.py
-test-seam-probe-overlap.py          private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
-test-seam-probe-deny-missing.py     private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
-test-seam-probe-cleanup.py          private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
-test-fleet-slot.py                  private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_fleet-decl tests/own_process.py
+test-verify-task-io.py              home/private_dot_local/bin/executable_verify-task-io
+test-leak-guard.sh                  home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_run-repo-gates home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_hook-launcher tests/fixtures/leak-guard/grep-skips-invalid-utf8 home/dot_gitconfig
+test-leak-guard-push.py             home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_fleet-decl home/.chezmoiscripts/run_onchange_after_install-git-hooks.sh.tmpl
+test-leak-guard-perf.sh             home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_fleet-decl
+test-lint-tasknames.sh              home/private_dot_local/bin/executable_lint-tasknames home/dot_claude/skills/naming-build-tasks/SKILL.md
+test-lint-tasknames-allowances.py  home/private_dot_local/bin/executable_lint-tasknames
+test-lint-tasknames-walk.py        home/private_dot_local/bin/executable_lint-tasknames package-lock.json package.json
+test-lint-tasknames-mise.py        home/private_dot_local/bin/executable_lint-tasknames
+test-lint-tasknames-staged.py      home/private_dot_local/bin/executable_lint-tasknames
+test-loop-time.py                   home/private_dot_local/bin/executable_loop-time home/private_dot_local/bin/executable_fleet-slot tests/own_process.py
+test-loop-declarations.py           home/private_dot_local/bin/executable_loop-time loops/*.toml tests/test-* tools/nx/suites.js
+test-machine-log.py                home/private_dot_local/bin/executable_machine-log home/.chezmoidata/sandbox-grants.toml home/dot_claude/tooling-reference.md
+test-seam-probe.py                  home/private_dot_local/bin/executable_seam-probe home/private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
+test-seam-probe-lifecycle.py        home/private_dot_local/bin/executable_seam-probe home/private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
+test-seam-probe-takeover.py         home/private_dot_local/bin/executable_seam-probe home/private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
+test-seam-probe-classify.py         home/private_dot_local/share/seam-probe/suites/session-lifecycle/classify.py
+test-seam-probe-overlap.py          home/private_dot_local/bin/executable_seam-probe home/private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
+test-seam-probe-deny-missing.py     home/private_dot_local/bin/executable_seam-probe home/private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
+test-seam-probe-cleanup.py          home/private_dot_local/bin/executable_seam-probe home/private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
+test-fleet-slot.py                  home/private_dot_local/bin/executable_fleet-slot home/private_dot_local/bin/executable_fleet-decl tests/own_process.py
 # disk-audit reads the repository's own fleet-manifest rule only through its documentation, and its daily timer unit is a deployed file the suite does not render.
-test-disk-audit.py                  private_dot_local/bin/executable_disk-audit private_dot_local/bin/executable_repo-read
-test-repo-read.py                   private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_disk-audit private_dot_local/bin/executable_claude-usage-report private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_claude-project-settings .chezmoidata/sandbox-grants.toml dot_claude/modify_settings.json.tmpl
-test-handoff-repositories.py        private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_repo-read
-test-git-outside-sandbox.py         private_dot_local/bin/* tests/apply-suites.py
-test-fleet-wait.py                  private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read
-test-fleet-wait-idle.py             private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_asks private_dot_local/bin/executable_repo-read
-test-hyprlock-or-swaylock.py        private_dot_local/bin/executable_hyprlock-or-swaylock dot_config/hypr/hypridle.conf .chezmoiignore
-test-scratch-expiring.py            private_dot_local/bin/executable_scratch-expiring
-test-start-user-timers.py           run_onchange_after_start-user-timers.sh.tmpl dot_config/systemd/user/*.timer dot_config/systemd/user/disk-audit.service dot_config/systemd/user/machine-snapshot.service dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl dot_config/systemd/user/timers.target.wants/* .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** .chezmoiremove tests/source_copy.py
-test-git-branch-gone.py             private_dot_local/bin/executable_git-branch-gone private_dot_local/bin/executable_worktree-removable
-test-launchagent-status.py          private_dot_local/bin/executable_launchagent-status
-test-launchagent-reload.py          private_Library/LaunchAgents/* run_onchange_after_reload-launchagents.sh.tmpl run_onchange_after_load-disk-audit-agent.sh.tmpl run_onchange_after_load-machine-snapshot-agent.sh.tmpl run_onchange_after_load-nightly-audit-agent.sh.tmpl private_dot_local/bin/executable_machine-snapshot .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
-test-launch-count.py                private_dot_local/bin/executable_launch-count
-test-machine-snapshot.sh            private_dot_local/bin/executable_machine-snapshot
-test-machine-snapshot-darwin.sh     private_dot_local/bin/executable_machine-snapshot
-test-memory-doctor.sh               private_dot_local/bin/executable_memory-doctor
-test-memory-doctor.sh               private_dot_local/bin/executable_register
-test-ntfy-inbox.sh                  private_dot_local/bin/executable_ntfy-inbox tests/stub-ntfy-server.py
-test-sops-key-loader.py             private_dot_local/bin/executable_sops-key-loader dot_zshrc.tmpl .chezmoiignore dot_config/systemd/user/sops-key-loader.service dot_config/systemd/user/default.target.wants/symlink_sops-key-loader.service tests/source_copy.py
-test-portability-lint.sh            private_dot_local/bin/executable_portability-lint tests/mutants.map
-test-register.sh                    private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl
-test-register-lint.sh               private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_register dot_config/handing-over-work/forms.json
-test-register-lint-new-form.py       private_dot_local/bin/executable_register-lint dot_claude/skills/register-standard/SKILL.md dot_claude/skills/register-standard/references/new-form.md dot_claude/skills/register-standard/references/clean-start.md dot_claude/skills/register-standard/references/lint-refusals.md
-test-register-lint-parts.py          private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_fleet-decl
-test-lint-new-register.py            private_dot_local/bin/executable_adr-lint private_dot_local/bin/executable_doc-lint
-test-register-roll-history.py       private_dot_local/bin/executable_register
-test-register-clean-start.py         private_dot_local/bin/executable_register private_dot_local/bin/executable_register-lint dot_claude/skills/register-standard/references/clean-start.md dot_claude/skills/register-standard/references/friction.md dot_claude/skills/register-standard/references/new-form.md dot_claude/tooling-reference.md
-test-register-json.py               private_dot_local/bin/executable_register
-test-register-new-form.py            private_dot_local/bin/executable_register private_dot_local/bin/executable_register-lint
-test-register-standard-pages.py       dot_claude/skills/register-standard/SKILL.md dot_claude/skills/register-standard/references/**
-test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
-test-skill-externals-sync.sh        private_dot_local/bin/executable_skill-externals-sync
-test-spell-capture.sh               private_dot_local/bin/executable_spell-capture
-test-ui-shot.sh                     private_dot_local/bin/executable_ui-shot private_dot_local/share/ui-shot/capture.cjs package.json
-test-typo-lint.py                   private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
-test-git-toolchain-floor.py         private_dot_local/bin/executable_git-toolchain-floor private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
-test-python39-lint.py               private_dot_local/bin/** tests/test-python39-syntax.sh tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
-test-us-spelling-lint.sh            private_dot_local/bin/executable_us-spelling-lint private_dot_local/bin/executable_fleet-decl
+test-disk-audit.py                  home/private_dot_local/bin/executable_disk-audit home/private_dot_local/bin/executable_repo-read
+test-repo-read.py                   home/private_dot_local/bin/executable_repo-read home/private_dot_local/bin/executable_disk-audit home/private_dot_local/bin/executable_claude-usage-report home/private_dot_local/bin/executable_apply-status home/private_dot_local/bin/executable_claude-project-settings home/.chezmoidata/sandbox-grants.toml home/dot_claude/modify_settings.json.tmpl
+test-handoff-repositories.py        home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_repo-read
+test-git-outside-sandbox.py         home/private_dot_local/bin/* tests/apply-suites.py
+test-fleet-wait.py                  home/private_dot_local/bin/executable_fleet-wait home/private_dot_local/bin/executable_ntfy-inbox home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_repo-read
+test-fleet-wait-idle.py             home/private_dot_local/bin/executable_fleet-wait home/private_dot_local/bin/executable_ntfy-inbox home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_repo-read
+test-hyprlock-or-swaylock.py        home/private_dot_local/bin/executable_hyprlock-or-swaylock home/dot_config/hypr/hypridle.conf home/.chezmoiignore
+test-scratch-expiring.py            home/private_dot_local/bin/executable_scratch-expiring
+test-start-user-timers.py           home/.chezmoiscripts/run_onchange_after_start-user-timers.sh.tmpl home/dot_config/systemd/user/*.timer home/dot_config/systemd/user/disk-audit.service home/dot_config/systemd/user/machine-snapshot.service home/dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl home/dot_config/systemd/user/timers.target.wants/* home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** home/.chezmoiremove tests/source_copy.py
+test-git-branch-gone.py             home/private_dot_local/bin/executable_git-branch-gone home/private_dot_local/bin/executable_worktree-removable
+test-launchagent-status.py          home/private_dot_local/bin/executable_launchagent-status
+test-launchagent-reload.py          home/private_Library/LaunchAgents/* home/.chezmoiscripts/run_onchange_after_reload-launchagents.sh.tmpl home/.chezmoiscripts/run_onchange_after_load-disk-audit-agent.sh.tmpl home/.chezmoiscripts/run_onchange_after_load-machine-snapshot-agent.sh.tmpl home/.chezmoiscripts/run_onchange_after_load-nightly-audit-agent.sh.tmpl home/private_dot_local/bin/executable_machine-snapshot home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/source_copy.py
+test-launch-count.py                home/private_dot_local/bin/executable_launch-count
+test-machine-snapshot.sh            home/private_dot_local/bin/executable_machine-snapshot
+test-machine-snapshot-darwin.sh     home/private_dot_local/bin/executable_machine-snapshot
+test-memory-doctor.sh               home/private_dot_local/bin/executable_memory-doctor
+test-memory-doctor.sh               home/private_dot_local/bin/executable_register
+test-ntfy-inbox.sh                  home/private_dot_local/bin/executable_ntfy-inbox tests/stub-ntfy-server.py
+test-sops-key-loader.py             home/private_dot_local/bin/executable_sops-key-loader home/dot_zshrc.tmpl home/.chezmoiignore home/dot_config/systemd/user/sops-key-loader.service home/dot_config/systemd/user/default.target.wants/symlink_sops-key-loader.service tests/source_copy.py
+test-portability-lint.sh            home/private_dot_local/bin/executable_portability-lint tests/mutants.map
+test-register.sh                    home/private_dot_local/bin/executable_register home/private_dot_local/bin/executable_fleet-decl
+test-register-lint.sh               home/private_dot_local/bin/executable_register-lint home/private_dot_local/bin/executable_register home/dot_config/handing-over-work/forms.json
+test-register-lint-new-form.py       home/private_dot_local/bin/executable_register-lint home/dot_claude/skills/register-standard/SKILL.md home/dot_claude/skills/register-standard/references/new-form.md home/dot_claude/skills/register-standard/references/clean-start.md home/dot_claude/skills/register-standard/references/lint-refusals.md
+test-register-lint-parts.py          home/private_dot_local/bin/executable_register-lint home/private_dot_local/bin/executable_fleet-decl
+test-lint-new-register.py            home/private_dot_local/bin/executable_adr-lint home/private_dot_local/bin/executable_doc-lint
+test-register-roll-history.py       home/private_dot_local/bin/executable_register
+test-register-clean-start.py         home/private_dot_local/bin/executable_register home/private_dot_local/bin/executable_register-lint home/dot_claude/skills/register-standard/references/clean-start.md home/dot_claude/skills/register-standard/references/friction.md home/dot_claude/skills/register-standard/references/new-form.md home/dot_claude/tooling-reference.md
+test-register-json.py               home/private_dot_local/bin/executable_register
+test-register-new-form.py            home/private_dot_local/bin/executable_register home/private_dot_local/bin/executable_register-lint
+test-register-standard-pages.py       home/dot_claude/skills/register-standard/SKILL.md home/dot_claude/skills/register-standard/references/**
+test-run-repo-gates.sh              home/private_dot_local/bin/executable_run-repo-gates home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_hook-launcher home/private_dot_local/bin/executable_fleet-decl home/dot_gitconfig
+test-skill-externals-sync.sh        home/private_dot_local/bin/executable_skill-externals-sync
+test-spell-capture.sh               home/private_dot_local/bin/executable_spell-capture
+test-ui-shot.sh                     home/private_dot_local/bin/executable_ui-shot home/private_dot_local/share/ui-shot/capture.cjs package.json
+test-typo-lint.py                   home/private_dot_local/bin/executable_typo-lint home/private_dot_local/bin/executable_hook-launcher home/private_dot_local/bin/executable_fleet-decl home/dot_gitconfig
+test-git-toolchain-floor.py         home/private_dot_local/bin/executable_git-toolchain-floor home/private_dot_local/bin/executable_hook-launcher home/private_dot_local/bin/executable_fleet-decl home/dot_gitconfig
+test-python39-lint.py               home/private_dot_local/bin/** tests/test-python39-syntax.sh tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
+test-us-spelling-lint.sh            home/private_dot_local/bin/executable_us-spelling-lint home/private_dot_local/bin/executable_fleet-decl
 test-bootstrap-mac.py               bootstrap-mac.sh
-test-wt-bootstrap.sh                private_dot_local/bin/executable_wt-bootstrap
-test-wt-config-gen.sh               private_dot_local/bin/executable_wt-config-gen private_dot_local/bin/executable_fleet-decl dot_config/worktrunk/base.toml.tmpl dot_config/worktrunk/worktree-dir.tmpl .chezmoitemplates/worktrunk.worktree-dir .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* run_onchange_after_generate-worktrunk-config.sh.tmpl
+test-wt-bootstrap.sh                home/private_dot_local/bin/executable_wt-bootstrap
+test-wt-config-gen.sh               home/private_dot_local/bin/executable_wt-config-gen home/private_dot_local/bin/executable_fleet-decl home/dot_config/worktrunk/base.toml.tmpl home/dot_config/worktrunk/worktree-dir.tmpl home/.chezmoitemplates/worktrunk.worktree-dir home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoiscripts/run_onchange_after_generate-worktrunk-config.sh.tmpl
 # It reads every template in the source, wherever it is, so any edit re-runs it (a template-only glob
 # would need ** mid-pattern, which the plugin refuses).
-test-claude-worktrees-flag-readers.py  .chezmoi.toml.tmpl .chezmoitemplates/worktrunk.worktree-dir
+test-claude-worktrees-flag-readers.py  home/.chezmoi.toml.tmpl home/.chezmoitemplates/worktrunk.worktree-dir
 tree test-claude-worktrees-flag-readers.py  **
-test-worktrees-subvolume.py         private_dot_local/bin/executable_worktrees-subvolume dot_config/worktrunk/base.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/git-isolated.gitconfig tests/source_copy.py
-test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_worktree-cap private_dot_local/bin/executable_wt-config-gen dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/* .chezmoidata.yaml .chezmoidata/* tests/source_copy.py
-test-worktree-cap.py                private_dot_local/bin/executable_worktree-cap private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_worktrees-subvolume dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/** .chezmoidata.yaml .chezmoidata/* dot_claude/modify_settings.json.tmpl overlay-skeleton/dot_dotlocal/claude/executable_settings-declared.example tests/git-isolated.gitconfig tests/source_copy.py
+test-worktrees-subvolume.py         home/private_dot_local/bin/executable_worktrees-subvolume home/dot_config/worktrunk/base.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/git-isolated.gitconfig tests/source_copy.py
+test-wt-fetch-base.sh               home/private_dot_local/bin/executable_wt-fetch-base home/private_dot_local/bin/executable_worktree-cap home/private_dot_local/bin/executable_wt-config-gen home/dot_config/worktrunk/base.toml.tmpl home/.chezmoitemplates/* home/.chezmoidata.yaml home/.chezmoidata/* tests/source_copy.py
+test-worktree-cap.py                home/private_dot_local/bin/executable_worktree-cap home/private_dot_local/bin/executable_wt-fetch-base home/private_dot_local/bin/executable_worktrees-subvolume home/dot_config/worktrunk/base.toml.tmpl home/.chezmoitemplates/** home/.chezmoidata.yaml home/.chezmoidata/* home/dot_claude/modify_settings.json.tmpl overlay-skeleton/dot_dotlocal/claude/executable_settings-declared.example tests/git-isolated.gitconfig tests/source_copy.py
 # The Vale rules of the writing standard, and the generator of the American-spelling rule, which
 # loads the us-spelling-lint tool as a module for its word list.
-test-writing-standard-vale.py       dot_config/writing-standard/** tools/vale/gen-us-spelling.py private_dot_local/bin/executable_us-spelling-lint
+test-writing-standard-vale.py       home/dot_config/writing-standard/** tools/vale/gen-us-spelling.py home/private_dot_local/bin/executable_us-spelling-lint
 # The write-time hook and the commit-gate wrapper that run the writing standard's Vale rules.
-test-writing-lint.py               private_dot_local/bin/executable_writing-lint private_dot_local/bin/executable_claude-writing-hook dot_config/writing-standard/** .githooks/pre-commit
+test-writing-lint.py               home/private_dot_local/bin/executable_writing-lint home/private_dot_local/bin/executable_claude-writing-hook home/dot_config/writing-standard/** .githooks/pre-commit
 # The list of the forms work is passed in, against the skill page that explains them.
-test-work-forms.py                  dot_config/handing-over-work/forms.json dot_claude/skills/handing-over-work/SKILL.md dot_claude/agents/* dot_claude/skills/handing-over-work/references/*
+test-work-forms.py                  home/dot_config/handing-over-work/forms.json home/dot_claude/skills/handing-over-work/SKILL.md home/dot_claude/agents/* home/dot_claude/skills/handing-over-work/references/*
 # Which agent definitions hold the frontmatter key that drops every CLAUDE.md file.
-test-agent-context-keys.py          dot_claude/agents/*
+test-agent-context-keys.py          home/dot_claude/agents/*
 
 # --- setup/, run from the checkout -------------------------------------------------------------
 test-adopt-audit.sh                 setup/adopt-audit
 # Real chezmoi over a scratch base and a made-up layer, and the pages that give the routes.
-test-layer-repair.py                run_once_before_deploy-layer-fragment.sh.tmpl run_once_after_setup-overlay.sh.tmpl dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** private_dot_local/bin/executable_chezmoi-overlay private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_fleet-decl setup/chezmoi-safe-apply setup/adopt-audit tests/apply-suites.py tests/pre-apply.sh tests/post-apply.sh tests/small_env.py tests/seed-uv-cache.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example overlay-skeleton/README.md README.md docs/reference/private-layer.md docs/reference/starting-an-organization.md docs/reference/architecture.md dot_claude/skills/dotfiles-update/SKILL.md setup/README.md
+test-layer-repair.py                home/.chezmoiscripts/run_once_before_deploy-layer-fragment.sh.tmpl home/.chezmoiscripts/run_once_after_setup-overlay.sh.tmpl home/dot_claude/modify_settings.json.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** home/private_dot_local/bin/executable_chezmoi-overlay home/private_dot_local/bin/executable_apply-status home/private_dot_local/bin/executable_repo-read home/private_dot_local/bin/executable_fleet-decl setup/chezmoi-safe-apply setup/adopt-audit tests/apply-suites.py tests/pre-apply.sh tests/post-apply.sh tests/small_env.py tests/seed-uv-cache.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example overlay-skeleton/README.md README.md docs/reference/private-layer.md docs/reference/starting-an-organization.md docs/reference/architecture.md home/dot_claude/skills/dotfiles-update/SKILL.md setup/README.md
 test-brew-inventory.sh              setup/brew-inventory
 test-check-required-brew-tools.sh   setup/check-required-brew-tools
-test-external-pins.py               setup/external-pins .chezmoiexternal.toml.tmpl .chezmoidata.yaml run_after_check-external-pins.sh.tmpl CHANGELOG.md docs/reference/private-layer.md dot_claude/skills/dotfiles-update/SKILL.md
-test-overlay-doctor.sh              setup/overlay-doctor setup/skill-page-check overlay-skeleton/dot_gitignore_global.example private_dot_local/bin/executable_fleet-decl setup/login-places setup/outside-denies
+test-external-pins.py               setup/external-pins home/.chezmoiexternal.toml.tmpl home/.chezmoidata.yaml home/.chezmoiscripts/run_after_check-external-pins.sh.tmpl CHANGELOG.md docs/reference/private-layer.md home/dot_claude/skills/dotfiles-update/SKILL.md
+test-overlay-doctor.sh              setup/overlay-doctor setup/skill-page-check overlay-skeleton/dot_gitignore_global.example home/private_dot_local/bin/executable_fleet-decl setup/login-places setup/outside-denies
 test-preserve-claude-md.sh          setup/preserve-claude-md
-test-publish-check.sh               setup/publish-check .chezmoiignore
+test-publish-check.sh               setup/publish-check home/.chezmoiignore
 test-publish-pre-push.sh           .githooks/pre-push setup/publish-check
-test-overlay-checks.py              setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies setup/scaffold-overlay overlay-skeleton/** private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_install-test-gate private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_sandbox-lock dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/apply-suites.py tests/source_copy.py
+test-overlay-checks.py              setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies setup/scaffold-overlay overlay-skeleton/** home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_install-test-gate home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_sandbox-lock home/dot_claude/modify_settings.json.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/apply-suites.py tests/source_copy.py
 test-scaffold-overlay.sh            setup/scaffold-overlay overlay-skeleton/**
 
 # --- deployed configuration with a suite ---------------------------------------------------------
-test-modify-settings.sh             dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
-test-settings-shapes.py             dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/apply-suites.py
-test-sandbox-grants-wide-glob.py    private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_repo-read
-test-sandbox-grants.py              private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_fleet-decl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** private_dot_local/share/dotfiles/sandbox-grants.json.tmpl run_after_create-sandbox-grant-dirs.sh.tmpl private_dot_local/bin/executable_* tests/source_copy.py setup/overlay-doctor docs/reference/private-layer.md docs/reference/sandbox-grants.md dot_claude/skills/sandbox-grants/SKILL.md dot_claude/tooling-reference.md
-test-sandbox-lock.py              private_dot_local/bin/executable_sandbox-lock private_dot_local/share/dotfiles/sandbox-lock.json.tmpl .chezmoitemplates/sandbox-lock.* dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* run_onchange_after_announce-sandbox-lock.sh.tmpl run_after_create-sandbox-deny-dirs.sh.tmpl dot_zshenv.tmpl dot_config/environment.d/session-env.conf.tmpl tests/source_copy.py dot_claude/skills/fault-isolation/SKILL.md private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_ntfy-inbox private_dot_local/bin/executable_repo-read
-test-sandbox-lock-sockets.py      .chezmoitemplates/sandbox-lock.* private_dot_local/share/dotfiles/sandbox-lock.json.tmpl tests/source_copy.py
-test-statusline-dir.sh              dot_claude/statusline-command.sh
-test-statusline-context-window.py   dot_claude/statusline-command.sh
-test-statusline-usage.sh            dot_claude/statusline-command.sh private_dot_local/bin/executable_claude-usage-override mise.toml package.json
-test-suite-map.py                   private_dot_local/bin/executable_suite-map private_dot_local/libexec/dotfiles/suites.cjs.tmpl tools/nx/suites.js docs/reference/private-layer.md package.json
+test-modify-settings.sh             home/dot_claude/modify_settings.json.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/source_copy.py
+test-settings-shapes.py             home/dot_claude/modify_settings.json.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/apply-suites.py
+test-sandbox-grants-wide-glob.py    home/private_dot_local/bin/executable_sandbox-grants home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_repo-read
+test-sandbox-grants.py              home/private_dot_local/bin/executable_sandbox-grants home/private_dot_local/bin/executable_fleet-decl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** home/private_dot_local/share/dotfiles/sandbox-grants.json.tmpl home/.chezmoiscripts/run_after_create-sandbox-grant-dirs.sh.tmpl home/private_dot_local/bin/executable_* tests/source_copy.py setup/overlay-doctor docs/reference/private-layer.md docs/reference/sandbox-grants.md home/dot_claude/skills/sandbox-grants/SKILL.md home/dot_claude/tooling-reference.md
+test-sandbox-lock.py              home/private_dot_local/bin/executable_sandbox-lock home/private_dot_local/share/dotfiles/sandbox-lock.json.tmpl home/.chezmoitemplates/sandbox-lock.* home/dot_claude/modify_settings.json.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoiscripts/run_onchange_after_announce-sandbox-lock.sh.tmpl home/.chezmoiscripts/run_after_create-sandbox-deny-dirs.sh.tmpl home/dot_zshenv.tmpl home/dot_config/environment.d/session-env.conf.tmpl tests/source_copy.py home/dot_claude/skills/fault-isolation/SKILL.md home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_ntfy-inbox home/private_dot_local/bin/executable_repo-read
+test-sandbox-lock-sockets.py      home/.chezmoitemplates/sandbox-lock.* home/private_dot_local/share/dotfiles/sandbox-lock.json.tmpl tests/source_copy.py
+test-statusline-dir.sh              home/dot_claude/statusline-command.sh
+test-statusline-context-window.py   home/dot_claude/statusline-command.sh
+test-statusline-usage.sh            home/dot_claude/statusline-command.sh home/private_dot_local/bin/executable_claude-usage-override mise.toml package.json
+test-suite-map.py                   home/private_dot_local/bin/executable_suite-map home/private_dot_local/libexec/dotfiles/suites.cjs.tmpl tools/nx/suites.js docs/reference/private-layer.md package.json
 # The parity notes of three ported suites: their names start test-, and they are no suite.
 exempt tests/test-*.parity.md
-test-tooling-inventory.sh           dot_claude/tooling.md dot_claude/tooling-reference.md
-test-mani-config.sh                 dot_zshenv.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
-test-mise-fleet-trust.py            private_dot_local/bin/executable_mise-fleet-trust private_dot_local/bin/executable_fleet-decl run_onchange_after_trust-mise-configs.sh.tmpl .chezmoiignore .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** mise.toml tests/source_copy.py
+test-tooling-inventory.sh           home/dot_claude/tooling.md home/dot_claude/tooling-reference.md
+test-mani-config.sh                 home/dot_zshenv.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/source_copy.py
+test-mise-fleet-trust.py            home/private_dot_local/bin/executable_mise-fleet-trust home/private_dot_local/bin/executable_fleet-decl home/.chezmoiscripts/run_onchange_after_trust-mise-configs.sh.tmpl home/.chezmoiignore home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** mise.toml tests/source_copy.py
 test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.map package.json package-lock.json
 # A tracked .npmrc has no line on purpose: a glob matching no tracked file is refused as dead. A new
 # tracked .npmrc is refused as unclaimed (test-coverage-map.py), and the suite hashes the tracked
@@ -454,44 +454,52 @@ test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.ma
 test-nx-native-file-cache.py       package.json package-lock.json
 test-npm-registry.py               package.json package-lock.json
 test-no-new-shell.py                tests/shell-allowlist.txt
-test-mutant-text-check.py           private_dot_local/bin/executable_mutant-text-check tests/mutants.map private_dot_local/bin/executable_image-bump private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_mise-fleet-trust setup/publish-check private_dot_local/bin/executable_repo-read
-test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
-test-chezmoiremove.py               .chezmoiremove .chezmoiignore .chezmoiexternal.toml.tmpl .chezmoidata.yaml
+test-mutant-text-check.py           home/private_dot_local/bin/executable_mutant-text-check tests/mutants.map home/private_dot_local/bin/executable_image-bump home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-wait home/private_dot_local/bin/executable_mise-fleet-trust setup/publish-check home/private_dot_local/bin/executable_repo-read
+test-skip-skills.sh                 home/dot_config/fleet/toolchain.toml home/.chezmoiignore home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/source_copy.py
+test-chezmoiremove.py               home/.chezmoiremove home/.chezmoiignore home/.chezmoiexternal.toml.tmpl home/.chezmoidata.yaml
 tree test-chezmoiremove.py          **
 
 # It applies a clone of the whole checkout, so every path can change its verdict; the lines name what it
 # reads by its own path.
-test-scratch-apply.py               .chezmoiexternal.toml.tmpl .chezmoidata.yaml setup/external-pins run_onchange_after_verify-skill-externals.sh.tmpl
-test-scratch-apply.py               overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies private_dot_local/bin/executable_fleet-decl
+test-scratch-apply.py               home/.chezmoiexternal.toml.tmpl home/.chezmoidata.yaml setup/external-pins home/.chezmoiscripts/run_onchange_after_verify-skill-externals.sh.tmpl
+test-scratch-apply.py               overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies home/private_dot_local/bin/executable_fleet-decl
 tree test-scratch-apply.py          **
-test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
-test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land tools/nx/suites.js
-test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl tests/source_copy.py
-test-first-install.py             .chezmoi.toml.tmpl run_once_before_deploy-layer-fragment.sh.tmpl run_once_after_setup-overlay.sh.tmpl tests/apply-suites.py tests/post-apply.sh tests/seed-uv-cache.py private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_repo-read tests/source_copy.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example CHANGELOG.md docs/reference/private-layer.md dot_claude/modify_settings.json.tmpl private_dot_local/bin/executable_chezmoi-overlay
-refs test-first-install.py          private_dot_local/bin/executable_fleet-decl
+test-start-file.py                  home/.chezmoitemplates/claude-start-file.md home/dot_claude/CLAUDE.md.tmpl home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/source_copy.py
+test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig home/private_dot_local/bin/executable_land tools/nx/suites.js
+test-mise-base.py                   home/dot_config/mise/** home/.chezmoiscripts/run_before_create-mise-state-dir.sh home/.chezmoiignore home/.chezmoi.toml.tmpl tests/source_copy.py
+test-first-install.py             home/.chezmoi.toml.tmpl home/.chezmoiscripts/run_once_before_deploy-layer-fragment.sh.tmpl home/.chezmoiscripts/run_once_after_setup-overlay.sh.tmpl tests/apply-suites.py tests/post-apply.sh tests/seed-uv-cache.py home/private_dot_local/bin/executable_apply-status home/private_dot_local/bin/executable_repo-read tests/source_copy.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example CHANGELOG.md docs/reference/private-layer.md home/dot_claude/modify_settings.json.tmpl home/private_dot_local/bin/executable_chezmoi-overlay
+refs test-first-install.py          home/private_dot_local/bin/executable_fleet-decl
 refs test-catching-up-section.py     setup/login-places setup/overlay-doctor
-test-update-refusal.py             .chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md
+test-update-refusal.py             home/.chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md
 test-apply-database-stop.py         tests/test-apply-database-stop.py
-test-mise-literals.py               .chezmoidata.yaml .chezmoiignore
-test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* .chezmoiignore .chezmoitemplates/zprofile.linux .chezmoitemplates/zshrc.* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/*
-test-zshrc-omz-cache.py             .chezmoidata.yaml .chezmoidata/* dot_zshrc.tmpl .chezmoitemplates/zshrc.* tests/source_copy.py
-test-spell-tier-name.sh             dot_config/nvim/lua/config/spell.lua
-test-tuicr-config.py                dot_config/tuicr/config.toml
+test-mise-literals.py               home/.chezmoidata.yaml home/.chezmoiignore
+test-mise-path.py                   home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoiignore home/.chezmoitemplates/zprofile.linux home/.chezmoitemplates/zshrc.* home/dot_zshenv.tmpl home/dot_zprofile.tmpl home/dot_zshrc.tmpl home/dot_config/environment.d/session-env.conf.tmpl home/dot_config/systemd/user/*.service* home/private_Library/LaunchAgents/*
+test-zshrc-omz-cache.py             home/.chezmoidata.yaml home/.chezmoidata/* home/dot_zshrc.tmpl home/.chezmoitemplates/zshrc.* tests/source_copy.py
+test-spell-tier-name.sh             home/dot_config/nvim/lua/config/spell.lua
+test-tuicr-config.py                home/dot_config/tuicr/config.toml
 test-hermetic-uv.py                 tests/seed-uv-cache.py tests/apply-suites.py
 
 # --- names in fixture text, not reads ------------------------------------------------------------
-refs test-pre-commit-trigger.sh     dot_claude/modify_settings.json.tmpl setup/overlay-doctor dot_gitconfig
-refs test-apply-suites.py           private_dot_local/bin/executable_verify-task-io docs/reference/private-layer.md dot_claude/tooling.md
-refs test-publish-check.sh          dot_claude/tooling.md docs/reference/private-layer.md
+refs test-pre-commit-trigger.sh     home/dot_claude/modify_settings.json.tmpl setup/overlay-doctor home/dot_gitconfig home/.chezmoi.toml.tmpl home/dot_zshrc.tmpl
+refs test-apply-suites.py           home/private_dot_local/bin/executable_verify-task-io docs/reference/private-layer.md home/dot_claude/tooling.md
+refs test-publish-check.sh          home/dot_claude/tooling.md docs/reference/private-layer.md
 refs test-mise-installed.py        docs/reference/private-layer.md
 refs test-mise-strict.py           docs/reference/private-layer.md
 refs test-context-lint.sh           docs/README.md
 refs test-register.sh               docs/README.md
 refs test-hook-doctor.sh            .githooks/pre-commit
 refs test-run-repo-gates.sh         .githooks/pre-commit
-refs test-nx-suites.sh              setup/chezmoi-safe-apply private_dot_local/bin/executable_hc-status private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-decl
-refs test-overlay-doctor.sh       tools/nx/suites.js
+refs test-nx-suites.sh              setup/chezmoi-safe-apply home/private_dot_local/bin/executable_hc-status home/private_dot_local/bin/executable_git-clone-worktree home/private_dot_local/bin/executable_fleet-decl home/.chezmoiignore
+refs test-overlay-doctor.sh       tools/nx/suites.js home/.chezmoi.toml.tmpl home/.chezmoiignore home/.chezmoiremove
 refs test-skip-skills.sh            .claude/skills/tuicr-code-review
+refs test-chezmoi-skips-worktrees.py home/.chezmoidata.yaml home/.chezmoiremove
+refs test-first-seats.py            home/.chezmoi.toml.tmpl
+refs test-layer-repair.py           home/.chezmoi.toml.tmpl home/.chezmoiignore dot_claude/skills/dotfiles-update
+refs test-local-context-sync.py     home/.chezmoi.toml.tmpl
+refs test-nested-data-cli.py        home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoiignore home/.chezmoiremove
+refs test-overlay-checks.py         home/.chezmoiignore home/.chezmoiremove
+refs test-scaffold-overlay.sh       home/.chezmoiignore
+refs test-external-pins.py          dot_claude/skills/dotfiles-update
 
 # --- shipped, read by no suite -------------------------------------------------------------------
 # Documentation: the commit hook skips a commit that stages nothing else.
@@ -499,28 +507,34 @@ exempt docs/** *.md setup/README.md
 # A port's parity table: the review record of a pytest suite that replaced shell suites.
 exempt tests/*.parity.md
 # Tools with no suite of their own; the tree checks above still read them.
-exempt private_dot_local/bin/executable_git-merge-diff private_dot_local/bin/executable_nvim-healthdump
+exempt home/private_dot_local/bin/executable_git-merge-diff home/private_dot_local/bin/executable_nvim-healthdump
 exempt Brewfile
 # Install scripts chezmoi runs at apply time; no suite renders them.
-exempt run_*.sh run_*.sh.tmpl
+exempt home/.chezmoiscripts/run_*.sh home/.chezmoiscripts/run_*.sh.tmpl
 # chezmoi metadata and fragments no suite reads.
-exempt .chezmoitemplates/zprofile.linux
+exempt home/.chezmoitemplates/zprofile.linux
+# Six links, through which .claude/skills/ still reaches its pages below home/.
+exempt dot_claude/skills/*
 exempt .gitignore .us-spelling-lint .codespellrc
 # The nightly audit's register (verify-task-io reads it; no suite does).
 exempt .verify-task-io.toml
 # Configuration and content deployed as is.
-exempt dot_claude/skills/** .claude/skills/*
-exempt dot_config/** private_Library/** private_dot_local/share/**
-exempt dot_editorconfig dot_ssh/** dot_xbindkeysrc dot_xinitrc dot_Xresources.tmpl
-test-hook-doctor-wiring.py          private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
-test-wt-bootstrap-husky.py          private_dot_local/bin/executable_wt-bootstrap
-test-wt-bootstrap-registry-env.py   private_dot_local/bin/executable_wt-bootstrap
-test-asks.py                        private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py dot_claude/tooling-reference.md private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_land private_dot_local/bin/executable_repo-read private_dot_local/share/fleet-canonicals/help.txt dot_claude/tooling.md dot_claude/skills/fleet-messaging/SKILL.md dot_claude/skills/fleet-messaging/references/hub-side.md
-test-fleet-stop.py                  private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read
-test-terminal-clipboard.py          dot_config/ghostty/config.tmpl .chezmoitemplates/ghostty.linux dot_tmux.conf tests/source_copy.py
+exempt home/dot_claude/skills/** .claude/skills/*
+exempt home/dot_config/** home/private_Library/** home/private_dot_local/share/**
+exempt home/dot_editorconfig home/dot_ssh/** home/dot_xbindkeysrc home/dot_xinitrc home/dot_Xresources.tmpl
+test-hook-doctor-wiring.py          home/private_dot_local/bin/executable_hook-doctor home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_run-repo-gates home/private_dot_local/bin/executable_hook-launcher home/private_dot_local/bin/executable_fleet-decl home/dot_gitconfig
+test-wt-bootstrap-husky.py          home/private_dot_local/bin/executable_wt-bootstrap
+test-wt-bootstrap-registry-env.py   home/private_dot_local/bin/executable_wt-bootstrap
+test-asks.py                        home/private_dot_local/bin/executable_asks home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py home/dot_claude/tooling-reference.md home/private_dot_local/bin/executable_fleet-wait home/private_dot_local/bin/executable_land home/private_dot_local/bin/executable_repo-read home/private_dot_local/share/fleet-canonicals/help.txt home/dot_claude/tooling.md home/dot_claude/skills/fleet-messaging/SKILL.md home/dot_claude/skills/fleet-messaging/references/hub-side.md
+test-fleet-stop.py                  home/private_dot_local/bin/executable_fleet-stop home/private_dot_local/bin/executable_fleet-canonicals-queue home/private_dot_local/bin/executable_fleet-decl home/private_dot_local/bin/executable_repo-read
+test-terminal-clipboard.py          home/dot_config/ghostty/config.tmpl home/.chezmoitemplates/ghostty.linux home/dot_tmux.conf tests/source_copy.py
 # LazyVim writes its own state file, so its source is `create_`; the lock file is still re-added.
-test-lazyvim-json.py                dot_config/nvim/create_lazyvim.json dot_config/nvim/lazy-lock.json
+test-lazyvim-json.py                home/dot_config/nvim/create_lazyvim.json home/dot_config/nvim/lazy-lock.json
 
 # --- the one name for the source folder: every test types no path of a deployed file -------------
 test-source-paths.py  tests/source_dir.py
 tree test-source-paths.py **
+
+# --- the source folder itself: its entries, its scripts for each switch, the apply and the Git hooks
+test-source-root.py  .chezmoiroot home/.chezmoiscripts/** home/.chezmoiignore home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/** home/.chezmoitemplates/** home/private_dot_local/bin/** home/dot_config/** tests/source_copy.py
+tree test-source-root.py **

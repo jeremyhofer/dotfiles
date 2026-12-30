@@ -88,7 +88,7 @@ def test_this_checkout_is_within_its_limits():
 
 
 @pytest.mark.parametrize("path", [
-    "dot_claude/skills/demo/SKILL.md", ".claude/skills/demo/SKILL.md",
+    source_path("dot_claude/skills/demo/SKILL.md"), ".claude/skills/demo/SKILL.md",
     "overlay-skeleton/dot_claude/skills/demo/SKILL.md", ".skill-page-limits",
     "setup/skill-page-check",
 ])

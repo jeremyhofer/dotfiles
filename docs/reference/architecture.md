@@ -115,7 +115,7 @@ knows where to look.
      `machineSnapshot` is set) and the nightly audit's LaunchAgent (only where `nightlyAudit` is
      set), and load the daily `disk-audit` LaunchAgent (on every Mac).
 
-`run_onchange_install-git-hooks.sh.tmpl` also writes this source repository's own `.git/hooks`.
+`run_onchange_after_install-git-hooks.sh.tmpl` also writes this source repository's own `.git/hooks`.
 The pre-commit hook runs the fast tier of the suites through Nx (`tests/apply-suites.py check`; the
 suites `tests/coverage.map` declares `slow` wait for `land`), replaying from
 Nx's cache each suite whose inputs (its paths in `tests/coverage.map`) the commit did not change, and

@@ -115,11 +115,11 @@
        hooks existed gets them at the next `chezmoi init`. */}}
 [hooks.apply.pre]
     command = "sh"
-    args = [{{ printf "%s/tests/pre-apply.sh" .chezmoi.sourceDir | quote }}]
+    args = [{{ printf "%s/tests/pre-apply.sh" .chezmoi.workingTree | quote }}]
 
 [hooks.apply.post]
     command = "sh"
-    args = [{{ printf "%s/tests/post-apply.sh" .chezmoi.sourceDir | quote }}]
+    args = [{{ printf "%s/tests/post-apply.sh" .chezmoi.workingTree | quote }}]
 
 {{- /* `chezmoi update` pulls and applies in one command and runs no `apply` hook, so the apply it
        makes skips the nested-data guard and the apply ledger. It reads the source state after the

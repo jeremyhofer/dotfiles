@@ -8,11 +8,11 @@
 # fleet manifest or a miserc fragment carries its own trigger for them
 # (docs/reference/private-layer.md, "Triggers").
 #   tool:           {{ include "private_dot_local/bin/executable_mise-fleet-trust" | sha256sum }}
-#   base mise.toml: {{ if stat (joinPath .chezmoi.sourceDir "mise.toml") }}{{ include "mise.toml" | sha256sum }}{{ else }}none{{ end }}
+#   base mise.toml: {{ if stat (joinPath .chezmoi.workingTree "mise.toml") }}{{ include (joinPath .chezmoi.workingTree "mise.toml") | sha256sum }}{{ else }}none{{ end }}
 #
 # The tool names the machine's own Python itself (`/usr/bin/python3 -I`), so it is run by its path:
 # a `python3` on PATH that mise cannot resolve fails, and trust must not depend on that.
 set -eu
 command -v mise >/dev/null 2>&1 || { echo "trust-mise-configs: mise not installed, skipped" >&2; exit 0; }
 tool=$(command -v mise-fleet-trust) || { echo "trust-mise-configs: mise-fleet-trust not on PATH" >&2; exit 1; }
-exec "$tool" --base-source {{ .chezmoi.sourceDir | quote }}
+exec "$tool" --base-source {{ .chezmoi.workingTree | quote }}

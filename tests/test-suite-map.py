@@ -414,7 +414,7 @@ def test_the_snippet_on_the_page_does_what_the_page_says(repo, tmp_path):
 # --- the parser and Node -------------------------------------------------------------------------
 
 def test_the_deployed_parser_is_the_one_nx_uses():
-    assert TEMPLATE.read_text() == '{{ include "tools/nx/suites.js" }}\n'
+    assert TEMPLATE.read_text() == '{{ include (joinPath .chezmoi.workingTree "tools/nx/suites.js") }}\n'
 
 
 def test_the_tool_runs_from_the_source_tree_too(home, repo):

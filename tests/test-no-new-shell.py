@@ -56,7 +56,8 @@ from source_dir import source_path  # noqa: E402
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 ALLOWLIST = "tests/shell-allowlist.txt"
-SCANNED = (source_path("private_dot_local/bin/"), "tests/")
+BIN = source_path("private_dot_local/bin")
+SCANNED = (BIN + "/", "tests/")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 SHELL_SUFFIXES = (".sh", ".bash", ".zsh")
 MARKERS = {"exec-only", "bootstrap"}
@@ -168,9 +169,9 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     git(tmp_path, "init", "-q")
-    put(tmp_path, "private_dot_local/bin/executable_old", "#!/bin/sh\necho old\n")
-    put(tmp_path, "private_dot_local/bin/executable_tool", "#!/usr/bin/env python3\nprint(1)\n")
-    put(tmp_path, ALLOWLIST, "# header\nprivate_dot_local/bin/executable_old\n")
+    put(tmp_path, f"{BIN}/executable_old", "#!/bin/sh\necho old\n")
+    put(tmp_path, f"{BIN}/executable_tool", "#!/usr/bin/env python3\nprint(1)\n")
+    put(tmp_path, ALLOWLIST, f"# header\n{BIN}/executable_old\n")
     return tmp_path
 
 
@@ -186,7 +187,7 @@ def test_control_scratch_repo_is_clean(repo):
 
 
 def test_new_shell_script_is_refused(repo):
-    put(repo, "private_dot_local/bin/executable_new", "#!/bin/bash\necho new\n")
+    put(repo, f"{BIN}/executable_new", "#!/bin/bash\necho new\n")
     findings = check(repo)
     assert len(findings) == 1 and "executable_new" in findings[0] and "not on" in findings[0]
 
@@ -208,56 +209,56 @@ def test_new_python_script_is_not_refused(repo):
 
 
 def test_listed_script_that_is_gone_is_refused(repo):
-    git(repo, "rm", "-q", "-f", "private_dot_local/bin/executable_old")
+    git(repo, "rm", "-q", "-f", f"{BIN}/executable_old")
     findings = check(repo)
     assert len(findings) == 1 and "executable_old" in findings[0] and "gone" in findings[0]
 
 
 def test_listed_script_that_became_python_is_refused(repo):
-    put(repo, "private_dot_local/bin/executable_old", "#!/usr/bin/env python3\nprint(1)\n")
+    put(repo, f"{BIN}/executable_old", "#!/usr/bin/env python3\nprint(1)\n")
     findings = check(repo)
     assert len(findings) == 1 and "no longer shell" in findings[0]
 
 
 def test_unknown_marker_is_refused(repo):
-    put(repo, ALLOWLIST, "private_dot_local/bin/executable_old  # exec-onyl\n")
+    put(repo, ALLOWLIST, f"{BIN}/executable_old  # exec-onyl\n")
     assert any("unknown marker" in f for f in check(repo))
 
 
 def test_known_markers_pass(repo):
-    put(repo, "private_dot_local/bin/executable_wrap", "#!/bin/sh\nexec other \"$@\"\n")
+    put(repo, f"{BIN}/executable_wrap", "#!/bin/sh\nexec other \"$@\"\n")
     put(repo, ALLOWLIST,
-        "private_dot_local/bin/executable_old\n"
-        "private_dot_local/bin/executable_wrap  # exec-only\n")
+        f"{BIN}/executable_old\n"
+        f"{BIN}/executable_wrap  # exec-only\n")
     assert check(repo) == []
 
 
 def test_kept_marker_with_a_reason_passes(repo):
-    put(repo, ALLOWLIST, "private_dot_local/bin/executable_old  # kept: the installer is the call\n")
+    put(repo, ALLOWLIST, f"{BIN}/executable_old  # kept: the installer is the call\n")
     assert check(repo) == []
 
 
 @pytest.mark.parametrize("marker", ["kept", "kept:", "kept:   ", "kept the installer"])
 def test_kept_marker_without_a_reason_is_refused(repo, marker):
-    put(repo, ALLOWLIST, f"private_dot_local/bin/executable_old  # {marker}\n")
+    put(repo, ALLOWLIST, f"{BIN}/executable_old  # {marker}\n")
     findings = check(repo)
     assert len(findings) == 1 and "needs its reason" in findings[0]
 
 
 def test_duplicate_line_is_refused(repo):
-    put(repo, ALLOWLIST, "private_dot_local/bin/executable_old\nprivate_dot_local/bin/executable_old\n")
+    put(repo, ALLOWLIST, f"{BIN}/executable_old\n{BIN}/executable_old\n")
     assert any("listed twice" in f for f in check(repo))
 
 
 def test_listed_path_outside_the_scanned_directories_is_refused(repo):
     put(repo, "setup/x", "#!/bin/sh\n")
-    put(repo, ALLOWLIST, "private_dot_local/bin/executable_old\nsetup/x\n")
+    put(repo, ALLOWLIST, f"{BIN}/executable_old\nsetup/x\n")
     assert any("outside" in f for f in check(repo))
 
 
 def test_symlink_is_not_scanned(repo):
-    os.symlink("executable_old", repo / "private_dot_local/bin/symlink_old")
-    git(repo, "add", "private_dot_local/bin/symlink_old")
+    os.symlink("executable_old", repo / BIN / "symlink_old")
+    git(repo, "add", f"{BIN}/symlink_old")
     assert check(repo) == []
 
 

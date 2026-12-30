@@ -32,7 +32,7 @@ Environment=DOTFILES_MISE_SHIMS=%h/{{ .mise_shims_dir }}
 # A user unit's PATH is the manager's, which lacks ~/.local/bin and fnm's default Node.
 Environment=PATH=%h/.local/bin:%h/.local/share/fnm/aliases/default/bin:/usr/local/bin:/usr/bin:/bin
 {{ end -}}
-Environment=DOTFILES_NIGHTLY_SOURCE={{ .chezmoi.sourceDir }}
+Environment=DOTFILES_NIGHTLY_SOURCE={{ .chezmoi.workingTree }}
 ExecStart=/usr/bin/python3 %h/.local/libexec/dotfiles/apply-suites.py nightly
 # Runs after every end of the service, with $SERVICE_RESULT, $EXIT_STATUS and the run's INVOCATION_ID.
 ExecStopPost=/usr/bin/python3 %h/.local/libexec/dotfiles/apply-suites.py nightly-ended

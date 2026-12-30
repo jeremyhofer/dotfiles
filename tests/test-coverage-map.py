@@ -121,7 +121,7 @@ def test_a_suite_that_runs_the_overlay_doctor_claims_what_it_reads_beside_itself
 
 # Two root files that few suites read. Neither is `core`, so a suite that reads one has to claim it,
 # or an edit to the file replays that suite's old pass.
-NARROW = [source_path("dot_gitconfig"), source_path("run_onchange_install-git-hooks.sh.tmpl")]
+NARROW = [source_path("dot_gitconfig"), source_path("run_onchange_after_install-git-hooks.sh.tmpl")]
 
 
 def names(text: str, path: str) -> bool:
@@ -157,15 +157,16 @@ def test_a_narrow_root_file_runs_the_suites_that_name_it_and_is_claimed_by_no_ot
     entries = map_entries()
     assert not any(kind == "core" and path in hit for kind, _, hit in entries), f"{path} is `core`"
     core = {p for kind, _, hit in entries if kind == "core" for p in hit}
+    name = path.rsplit("/", 1)[-1]    # a suite spells it behind source_path or $SOURCE_DIR
     chosen = set(suites_for(ROOT, path).stdout.split())
-    spelled_as_read = re.compile(r"""(?:/\s*["']?|join\([^)\n]*["'])""" + re.escape(path))
+    spelled_as_read = re.compile(r"""(?:/\s*["']?|join\([^)\n]*["'])""" + re.escape(name))
     for suite in sorted(p.name for p in HERE.glob("test-*") if p.suffix in (".sh", ".py")):
         mine = [(kind, hit) for kind, owner, hit in entries if owner == suite]
         claimed = core | {p for kind, hit in mine if kind == "suite" for p in hit}
         helpers = [p for p in claimed if p.startswith("tests/") and p != "tests/coverage.map"
                    and not p.startswith("tests/test-")]
         texts = [(ROOT / p).read_text(errors="replace") for p in ["tests/" + suite, *helpers]]
-        named = any(names(text, path) for text in texts)
+        named = any(names(text, name) for text in texts)
         assert path not in claimed or named, f"{suite} claims {path} and never names it"
         if any(kind == "refs" and path in hit for kind, hit in mine):
             assert not any(spelled_as_read.search(text) for text in texts), \

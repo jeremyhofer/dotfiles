@@ -134,6 +134,8 @@ const pathInput = (name) => 'python3 -I tests/small_env.py --ask ' + name + ' --
 // tests the plugin hashes exactly those lines rather than every suite's whole text, which would
 // re-run it on every suite edit.
 const EXTRA_RUNTIME = {
+  // What lies directly below the source folder, files that git ignores included.
+  'test-source-root.py': ['LC_ALL=C ls -A home'],
   'test-nx-suites.sh': ['for f in tests/test-*; do echo "$f"; head -n 10 "$f"; done'],
   'test-wt-fetch-base.sh': [WT_INPUT, WT_PLUGIN_INPUT],
   'test-zshrc-omz-cache.py': [OMZ_INPUT],

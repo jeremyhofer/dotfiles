@@ -5,5 +5,5 @@
 # It writes nothing, waits a few seconds at most, and never fails the apply.
 # The system's Python by its full path: a `python3` on PATH may be a version manager's shim.
 [ -x /usr/bin/python3 ] || { echo "external-pins: not checked, /usr/bin/python3 is not installed"; exit 0; }
-/usr/bin/python3 -I "{{ .chezmoi.sourceDir }}/setup/external-pins" check 2>&1 || echo "external-pins: not checked (see above)"
+/usr/bin/python3 -I "{{ .chezmoi.workingTree }}/setup/external-pins" check 2>&1 || echo "external-pins: not checked (see above)"
 exit 0

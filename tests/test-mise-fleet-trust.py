@@ -47,7 +47,7 @@ from pathlib import Path
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
-from source_dir import source_path  # noqa: E402
+from source_dir import SCRIPTS_DIR, source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -487,7 +487,8 @@ def stub_bin(tmp: Path, with_mise: bool = True) -> Path:
     return d
 
 
-TARGETS = {".local/bin/mise-fleet-trust", "trust-mise-configs.sh"}
+SCRIPT_TARGET = f"{SCRIPTS_DIR}/trust-mise-configs.sh"    # as chezmoi names it
+TARGETS = {".local/bin/mise-fleet-trust", SCRIPT_TARGET}
 
 
 @needs_chezmoi
@@ -511,7 +512,7 @@ def test_active_deploys_the_tool_and_the_script(tmp_path):
 def test_active_without_mise_skips_only_the_script(tmp_path):
     ignored = set(render(tmp_path, ROOT / source_path(".chezmoiignore"), "    miseActive = true\n",
                          [stub_bin(tmp_path, with_mise=False)]).split())
-    assert "trust-mise-configs.sh" in ignored, "the script runs where no mise is installed"
+    assert SCRIPT_TARGET in ignored, "the script runs where no mise is installed"
     assert ".local/bin/mise-fleet-trust" not in ignored
 
 

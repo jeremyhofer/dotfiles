@@ -8,6 +8,8 @@ set -eu
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
 SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+SCRIPTS_DIR=$(python3 "$(dirname "$0")/source_dir.py" scripts)
+scripts=${SCRIPTS_DIR#"$SOURCE_DIR"}    # what the ignore list puts before a script's name
 src=$(cd "$here/.." && pwd)
 command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not installed"; exit 0; }
 tmp=$(mktemp -d "$_TMP/test-skip-skills.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -34,19 +36,19 @@ if printf '%s\n' "$out" | grep -q '^\.claude/skills/'; then echo "FAIL: skills i
 ignored()  { printf '%s\n' "$2" | grep -qx "$1" || { echo "FAIL: $3: $1 is not ignored"; exit 1; }; }
 deployed() { if printf '%s\n' "$2" | grep -qx "$1"; then echo "FAIL: $3: $1 is ignored"; exit 1; fi; }
 snap='Library/LaunchAgents/local.dotfiles.machine-snapshot.plist
-load-machine-snapshot-agent.sh
+'"$scripts"'load-machine-snapshot-agent.sh
 .config/systemd/user/machine-snapshot.service
 .config/systemd/user/machine-snapshot.timer
 .config/systemd/user/timers.target.wants/machine-snapshot.timer'
 nightly='Library/LaunchAgents/local.dotfiles.nightly-audit.plist
-load-nightly-audit-agent.sh'
+'"$scripts"'load-nightly-audit-agent.sh'
 
 # Absent keys: the ordinary items deploy; the two invasive ones (a CA added to the trust stores, a
 # 15-second process sampler) do not until a machine turns them on.
 out=$(render '')
 deployed '.config/alacritty' "$out" "alacrittyConfig absent"
 deployed '.local/bin/image-bump' "$out" "imageBump absent"
-ignored 'setup-dev-tls.sh' "$out" "devTls absent"
+ignored "${scripts}setup-dev-tls.sh" "$out" "devTls absent"
 printf '%s\n' "$snap" | while IFS= read -r p; do ignored "$p" "$out" "machineSnapshot absent"; done
 printf '%s\n' "$nightly" | while IFS= read -r p; do ignored "$p" "$out" "nightlyAudit absent"; done
 
@@ -59,7 +61,7 @@ out=$(render '    alacrittyConfig = false
     nightlyAudit = true')
 ignored '.config/alacritty' "$out" "alacrittyConfig = false"
 ignored '.local/bin/image-bump' "$out" "imageBump = false"
-deployed 'setup-dev-tls.sh' "$out" "devTls = true"
+deployed "${scripts}setup-dev-tls.sh" "$out" "devTls = true"
 printf '%s\n' "$snap" | while IFS= read -r p; do deployed "$p" "$out" "machineSnapshot = true"; done
 printf '%s\n' "$nightly" | while IFS= read -r p; do deployed "$p" "$out" "nightlyAudit = true"; done
 out=$(render '    alacrittyConfig = true
@@ -69,7 +71,7 @@ out=$(render '    alacrittyConfig = true
     nightlyAudit = false')
 deployed '.config/alacritty' "$out" "alacrittyConfig = true"
 deployed '.local/bin/image-bump' "$out" "imageBump = true"
-ignored 'setup-dev-tls.sh' "$out" "devTls = false"
+ignored "${scripts}setup-dev-tls.sh" "$out" "devTls = false"
 printf '%s\n' "$snap" | while IFS= read -r p; do ignored "$p" "$out" "machineSnapshot = false"; done
 printf '%s\n' "$nightly" | while IFS= read -r p; do ignored "$p" "$out" "nightlyAudit = false"; done
 ignored '.config/fleet/toolchain.toml' "$out" "toolchainFloor absent"

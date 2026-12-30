@@ -411,11 +411,14 @@ git -C "$w" config --unset dotfiles.publishRemote
 expect "no publish remote is not a pass" 2 "git config dotfiles.publishRemote" --changelog-only
 
 echo "changelog archives"
-# The repository's own .chezmoiignore, so these cases hold the line that keeps an archive from deploying.
-# published <name>: a scratch repository whose publish remote holds two entries and that .chezmoiignore.
+# The repository's own .chezmoiroot and .chezmoiignore, so these cases hold what keeps an archive from
+# deploying: it is outside the source folder.
+# published <name>: a scratch repository whose publish remote holds two entries and those two files.
 published() {
-  mk "$1"
-  cp "$here/../${SOURCE_DIR}.chezmoiignore" "$w/.chezmoiignore"
+  mk "$1"; mkdir -p "$w/home"
+  git -C "$w" mv .chezmoiignore dot_claude dot_old private_dot_local home/
+  cp "$here/../.chezmoiroot" "$w/.chezmoiroot"
+  cp "$here/../${SOURCE_DIR}.chezmoiignore" "$w/home/.chezmoiignore"
   put "$w" CHANGELOG.md "# Changelog
 
 ## $D
@@ -440,7 +443,7 @@ published moved
 move_out; cm "$w" $D "cut the changelog"; git -C "$w" push -q origin main
 expect "moving entries to an archive needs no entry of its own" 0 "no commit in the range adds" --skip-tests
 published movedadd
-move_out; put "$w" dot_new 'x'; put "$w" CHANGELOG.md "# Changelog
+move_out; put "$w" home/dot_new 'x'; put "$w" CHANGELOG.md "# Changelog
 
 ## $D
 - new thing
@@ -448,7 +451,7 @@ move_out; put "$w" dot_new 'x'; put "$w" CHANGELOG.md "# Changelog
 cm "$w" $D "cut the changelog and add a file"; git -C "$w" push -q origin main
 expect "a cut with a named new file passes" 0 "named in the entries" --skip-tests
 published archiveonly
-move_out '- new thing'; put "$w" dot_new 'x'; cm "$w" $D "name it in the archive"; git -C "$w" push -q origin main
+move_out '- new thing'; put "$w" home/dot_new 'x'; cm "$w" $D "name it in the archive"; git -C "$w" push -q origin main
 expect "text added only to an archive does not cover a new file" 1 "token 'new'" --skip-tests
 mutant "text added only to an archive" changelog --skip-tests
 # A copy of the tool that counts the archives too passes, so the case above is red because it does not.

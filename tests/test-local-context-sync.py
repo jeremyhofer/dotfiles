@@ -1620,12 +1620,16 @@ def test_an_unreadable_text_is_refused_and_the_other_clones_are_written(e):
 
 # --- the base's own ignore lines ----------------------------------------------------------------
 
-@pytest.mark.parametrize("rel", [source_path(".chezmoiignore"), "overlay-skeleton/dot-chezmoiignore.example"])
+@pytest.mark.parametrize("rel", [".chezmoiroot", "overlay-skeleton/dot-chezmoiignore.example"])
 def test_the_base_and_the_skeleton_never_deploy_a_root_claude_local_md(rel):
     # A CLAUDE.local.md at a source checkout's root would deploy to ~/CLAUDE.local.md and load in
-    # every session under home; the line keeps chezmoi from managing it.
+    # every session under home. In the skeleton's form a line keeps chezmoi from managing it. In the
+    # base chezmoi reads only the folder below the root (test-source-root.py refuses the file there).
     lines = [ln.strip() for ln in (HERE.parent / rel).read_text().splitlines()]
-    assert NAME in lines, rel
+    if rel == ".chezmoiroot":
+        assert lines == [source_path().rstrip("/")] and (HERE.parent / lines[0]).resolve() != HERE.parent.resolve(), rel
+    else:
+        assert NAME in lines, rel
 
 
 # --- review follow-ups: lstat errors, the as-given walk, the edited file's line, `/`, .DS_Store -------

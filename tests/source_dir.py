@@ -10,7 +10,7 @@ file it tests can pass on the wrong tree. tests/test-source-paths.py refuses a t
 import posixpath
 import sys
 
-SOURCE_DIR, SCRIPTS_DIR = "", ""  # the folder below the top, and the one below it that holds run scripts
+SOURCE_DIR, SCRIPTS_DIR = "home", ".chezmoiscripts"  # the folder below the top, and the one below it that holds run scripts
 
 
 def source_path(path=""):

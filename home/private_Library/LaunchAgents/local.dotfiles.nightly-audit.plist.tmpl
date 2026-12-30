@@ -52,7 +52,7 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>DOTFILES_NIGHTLY_SOURCE</key><string>{{ .chezmoi.sourceDir }}</string>
+    <key>DOTFILES_NIGHTLY_SOURCE</key><string>{{ .chezmoi.workingTree }}</string>
 {{- if get . "miseActive" }}
     <key>PATH</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}:{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>MISE_SOPS_ROPS</key><string>true</string>

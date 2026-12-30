@@ -26,7 +26,7 @@ that expects a piece its overlay never grew.
 walk: read every entry since the commit you have, install what the Brewfile now requires before
 applying, then let `overlay-doctor` assess the machine and report what it found. On such a machine the
 *deployed* copy of that skill predates the walk until the apply, so read it from the pulled source:
-`~/.local/share/chezmoi/dot_claude/skills/dotfiles-update/SKILL.md`.
+`~/.local/share/chezmoi/home/dot_claude/skills/dotfiles-update/SKILL.md`.
 
 **Older entries.** This file starts at 2026-12-14. Older entries are in one file for each month,
 beside this one:
@@ -51,6 +51,15 @@ entry that names another entry "below" can mean one in an archive.
 ---
 
 Entries are newest first.
+
+## 2026-12-29 (all that chezmoi reads moves into `home/`; the script `install-git-hooks` gets a new name)
+
+- **What moved.** Every file that chezmoi reads is below `home/` in this repository, and the scripts are
+  in `home/.chezmoiscripts/`. `.chezmoiroot` names the folder. What lands on a machine keeps its path.
+- **One script is renamed.** `run_onchange_install-git-hooks.sh.tmpl` is now
+  `run_onchange_after_install-git-hooks.sh.tmpl`, so it still runs after the files. It now ends with an
+  error where the checkout has no `.git`.
+- **Each `run_onchange_` script runs once more** at the next apply, since its place is part of its name.
 
 ## 2026-12-29 (changelog entries of 2026-12-01 to 2026-12-13 move to an archive file; nothing to do)
 

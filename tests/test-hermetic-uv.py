@@ -28,6 +28,9 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from source_dir import source_path  # noqa: E402
+
 SEED = HERE / "seed-uv-cache.py"
 UVSH = "#!/usr/bin/env -S uv run --script\n"
 
@@ -83,7 +86,7 @@ def test_apply_suites_gives_nx_offline_uv_unless_the_caller_chose():
 def seed_root(tmp_path):
     root = tmp_path / "src"
     (root / "tests").mkdir(parents=True)
-    (root / "private_dot_local" / "bin").mkdir(parents=True)
+    (root / source_path("private_dot_local/bin")).mkdir(parents=True)
     return root
 
 
@@ -98,11 +101,11 @@ def test_seed_lists_exactly_the_uv_script_files(rig, tmp_path):
     (root / "tests" / "test-a.py").write_text(UVSH + "# /// script\n# ///\n")
     (root / "tests" / "test-b.sh").write_text("#!/bin/sh\n# uv run --script is only text here\n")
     (root / "tests" / "helper.py").write_text("#!/usr/bin/env python3\nprint(1)\n")
-    (root / "private_dot_local" / "bin" / "executable_tool").write_text(UVSH)
-    (root / "private_dot_local" / "bin" / "executable_plain").write_text("#!/usr/bin/env python3\n")
+    (root / source_path("private_dot_local/bin") / "executable_tool").write_text(UVSH)
+    (root / source_path("private_dot_local/bin") / "executable_plain").write_text("#!/usr/bin/env python3\n")
     r = seed(rig, root, "--list")
     assert r.returncode == 0, r.stderr
-    assert sorted(r.stdout.splitlines()) == ["private_dot_local/bin/executable_tool", "tests/test-a.py"]
+    assert sorted(r.stdout.splitlines()) == [source_path("private_dot_local/bin/executable_tool"), "tests/test-a.py"]
     # Plant one more uv-script file: listed. Plant a non-uv script: not listed.
     (root / "tests" / "test-new.py").write_text(UVSH)
     (root / "tests" / "other.py").write_text("#!/usr/bin/env python3\n")
@@ -117,7 +120,7 @@ def calls_for(rig, path):
 def test_seed_syncs_an_uncached_file_with_the_network_allowed(rig, tmp_path):
     root = seed_root(tmp_path)
     a = root / "tests" / "test-a.py"
-    tool = root / "private_dot_local" / "bin" / "executable_tool"
+    tool = root / source_path("private_dot_local/bin") / "executable_tool"
     a.write_text(UVSH + "# uncached\n")
     tool.write_text(UVSH + "# uncached\n")
     r = seed(rig, root, UV_OFFLINE="1")

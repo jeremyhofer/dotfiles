@@ -1579,7 +1579,7 @@ def test_park_two_signals_print_the_line_and_the_refresh_still_runs(fleet, monke
 def _earlier_queue(fleet, monkeypatch, rev="5b70c80"):
     """The queue as it stood before the sidecar existed, loaded from git, as a runner not yet updated.
     A full clone has that commit, so failing to show it fails the test; only a shallow clone skips."""
-    rel = QUEUE_SRC.resolve().relative_to(HERE.parent)
+    rel = QUEUE_SRC.resolve().relative_to(HERE.parent / source_path())    # that commit has it at the top
     p = subprocess.run(["git", "-C", str(HERE.parent), "show", "%s:%s" % (rev, rel.as_posix())],
                        capture_output=True, text=True)
     if p.returncode != 0:

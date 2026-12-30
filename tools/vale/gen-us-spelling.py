@@ -42,8 +42,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-TOOL = ROOT / "private_dot_local" / "bin" / "executable_us-spelling-lint"
-RULE = ROOT / "dot_config" / "writing-standard" / "styles" / "Writing" / "UsSpelling.yml"
+TOOL = ROOT / "home" / "private_dot_local" / "bin" / "executable_us-spelling-lint"
+RULE = ROOT / "home" / "dot_config" / "writing-standard" / "styles" / "Writing" / "UsSpelling.yml"
 COMMAND = "python3 tools/vale/gen-us-spelling.py"
 DICTIONARY = "dictionary_en-GB_to_en-US.txt"
 VERSION_MARK = "# codespell-version: "

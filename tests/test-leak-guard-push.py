@@ -7,7 +7,7 @@
 
 Covers leak-guard's walk of a pushed range (a forced push over a commit this clone lacks, a clone with a
 missing object, a failing git call), its `range` mode, and the fallback pre-push hook that
-run_onchange_install-git-hooks.sh.tmpl writes. Each push goes between throwaway repositories in this
+run_onchange_after_install-git-hooks.sh.tmpl writes. Each push goes between throwaway repositories in this
 test's own folder, through a real `git push`, with an invented vocabulary: `hush-term` and `ZZQ-<n>`."""
 import importlib.machinery
 import importlib.util
@@ -22,7 +22,7 @@ from source_dir import source_path  # noqa: E402
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 BIN = os.path.join(ROOT, source_path("private_dot_local"), "bin")
 GUARD = os.path.join(BIN, "executable_leak-guard")
-INSTALLER = os.path.join(ROOT, source_path("run_onchange_install-git-hooks.sh.tmpl"))
+INSTALLER = os.path.join(ROOT, source_path("run_onchange_after_install-git-hooks.sh.tmpl"))
 OVERLAY_URL = "ssh://git@private.example/overlay.git"
 KEY_LINE = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"
 

@@ -4,25 +4,25 @@
 # So the list only shrinks: a port deletes its line in the same commit. A trailing `# exec-only`,
 # `# bootstrap` or `# kept: <reason>` marker is explained in that suite's docstring; an unmarked line
 # is shell waiting for its port.
-private_dot_local/bin/executable_chezmoi-overlay
-private_dot_local/bin/executable_claude-dispatch-hook
-private_dot_local/bin/executable_claude-mask-sweep  # kept: on macOS it exits after uname; its per-process fan-out runs only on Linux, by hand
-private_dot_local/bin/executable_claude-scratch-hook
-private_dot_local/bin/executable_claude-worklog-hook
-private_dot_local/bin/executable_claude-worktree-hook
-private_dot_local/bin/executable_git-clone-worktree
-private_dot_local/bin/executable_git-merge-diff
-private_dot_local/bin/executable_git-secret-scan  # kept: 4 launches (sh, git twice, gitleaks); a port starts env and python3 first
+home/private_dot_local/bin/executable_chezmoi-overlay
+home/private_dot_local/bin/executable_claude-dispatch-hook
+home/private_dot_local/bin/executable_claude-mask-sweep  # kept: on macOS it exits after uname; its per-process fan-out runs only on Linux, by hand
+home/private_dot_local/bin/executable_claude-scratch-hook
+home/private_dot_local/bin/executable_claude-worklog-hook
+home/private_dot_local/bin/executable_claude-worktree-hook
+home/private_dot_local/bin/executable_git-clone-worktree
+home/private_dot_local/bin/executable_git-merge-diff
+home/private_dot_local/bin/executable_git-secret-scan  # kept: 4 launches (sh, git twice, gitleaks); a port starts env and python3 first
 # hook-launcher stays shell: it reads one line and hands over, and a Python launcher would cost a
 # second interpreter start at every hook.
-private_dot_local/bin/executable_hook-launcher  # bootstrap
-private_dot_local/bin/executable_install-claude-plugins  # kept: run once per declaration change, and only by a private layer
-private_dot_local/bin/executable_install-test-gate  # kept: 8 launches to install, and its hook is 13 of a commit's 115
-private_dot_local/bin/executable_nvim-healthdump
-private_dot_local/bin/executable_run-repo-gates
-private_dot_local/bin/executable_spell-capture  # exec-only
-private_dot_local/bin/executable_ui-shot  # kept: frozen as interim tooling, to move into a shared package
-private_dot_local/bin/executable_wt-bootstrap  # kept: 3 launches, and the installer it starts is the call
+home/private_dot_local/bin/executable_hook-launcher  # bootstrap
+home/private_dot_local/bin/executable_install-claude-plugins  # kept: run once per declaration change, and only by a private layer
+home/private_dot_local/bin/executable_install-test-gate  # kept: 8 launches to install, and its hook is 13 of a commit's 115
+home/private_dot_local/bin/executable_nvim-healthdump
+home/private_dot_local/bin/executable_run-repo-gates
+home/private_dot_local/bin/executable_spell-capture  # exec-only
+home/private_dot_local/bin/executable_ui-shot  # kept: frozen as interim tooling, to move into a shared package
+home/private_dot_local/bin/executable_wt-bootstrap  # kept: 3 launches, and the installer it starts is the call
 tests/git-isolate.sh
 tests/post-apply.sh
 tests/pre-apply.sh

@@ -41,7 +41,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
-from source_dir import source_path  # noqa: E402
+from source_dir import SCRIPTS_DIR, source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -245,7 +245,8 @@ def stub_mise_dir(tmp: Path) -> Path:
     return d
 
 
-ACTIVE_TARGETS = {".config/mise", "create-mise-state-dir.sh"}
+STATE_TARGET = f"{SCRIPTS_DIR}/create-mise-state-dir.sh"    # as chezmoi names the script
+ACTIVE_TARGETS = {".config/mise", STATE_TARGET}
 
 
 @needs_chezmoi
@@ -268,7 +269,7 @@ def test_active_without_mise_skips_only_the_step(tmp_path):
     empty = tmp_path / "emptybin"
     empty.mkdir()
     ignored = render_ignore(tmp_path, "    miseActive = true\n", [empty])
-    assert "create-mise-state-dir.sh" in ignored, "the state step runs where no mise is installed"
+    assert STATE_TARGET in ignored, "the state step runs where no mise is installed"
     assert ".config/mise" not in ignored
 
 
@@ -328,7 +329,7 @@ def test_inactive_manages_nothing_of_mise(tmp_path, source_copy, data_lines):
 def test_active_manages_the_dropin_and_the_step(tmp_path, source_copy):
     path_dirs = [stub_mise_dir(tmp_path), *map(Path, os.environ["PATH"].split(os.pathsep))]
     got = set(managed(tmp_path, source_copy, "    miseActive = true\n", path_dirs))
-    for want in (".config/mise/conf.d/10-base.toml", "create-mise-state-dir.sh"):
+    for want in (".config/mise/conf.d/10-base.toml", STATE_TARGET):
         assert want in got, f"{want} is not managed with miseActive on"
 
 

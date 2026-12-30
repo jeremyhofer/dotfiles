@@ -486,7 +486,7 @@ NIGHTLY_BUSY_TIMEOUT = 60  # seconds one ask may take (DOTFILES_NIGHTLY_BUSY_TIM
 NO_PHONE = 3          # the alert hook's exit status when no phone alert went out
 NO_PHONE_SAID = "no phone alert went out; the alert hook tried the notice on this machine's screen"
 ALERT_WAIT = 300      # seconds a waited-for alert hook may take; the unit's TimeoutStopSec is above it
-LEDGER_TOOL = SRC / "private_dot_local" / "bin" / "executable_apply-status"
+LEDGER_TOOL = SRC / "home" / "private_dot_local" / "bin" / "executable_apply-status"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # The line below is read by the commit hook (install-test-gate).
 # fleet-slot: check claims its cores
@@ -2292,7 +2292,7 @@ def check(both_tiers: bool = False) -> int:
 
 # --- land: the landing gate --------------------------------------------------------------------------
 
-AUDIT = SRC / "private_dot_local" / "bin" / "executable_verify-task-io"
+AUDIT = SRC / "home" / "private_dot_local" / "bin" / "executable_verify-task-io"
 
 
 def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
@@ -3212,7 +3212,7 @@ def merge_refuses(declared: dict) -> list:
 def wrong_types(said: dict) -> str:
     """The keys of a fragment that hold a type the merge cannot use, by name: SHAPES, in
     modify_settings.json.tmpl, where the header says what each entry means. "" where none does."""
-    template = Path(__file__).resolve().parent.parent / "dot_claude" / "modify_settings.json.tmpl"
+    template = Path(__file__).resolve().parent.parent / "home" / "dot_claude" / "modify_settings.json.tmpl"
     shapes = json.loads(re.search(r"<<'SHAPES'\n(.*?)\nSHAPES\n", template.read_text(), re.S).group(1))
     kinds = {dict: "object", list: "array", str: "string", bool: "boolean", type(None): "null"}
     bad = set()
@@ -3242,7 +3242,7 @@ def declared_settings(fragment: Path):
     # As the merge does: the fragment's fleet-decl is the installed one, also off PATH, else the source's.
     if not env.get("FLEET_DECL_CMD") and not shutil.which("fleet-decl"):
         for decl in (Path.home() / ".local/bin/fleet-decl",
-                     Path(__file__).resolve().parent.parent / "private_dot_local/bin/executable_fleet-decl"):
+                     Path(__file__).resolve().parent.parent / "home/private_dot_local/bin/executable_fleet-decl"):
             if os.access(decl, os.X_OK):
                 env["FLEET_DECL_CMD"] = str(decl)
                 break

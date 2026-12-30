@@ -3,4 +3,4 @@
 # setup/preserve-claude-md for why chezmoi would otherwise replace it silently. A non-zero exit
 # aborts the apply, which it does only when saving would itself lose a file.
 set -eu
-exec sh "{{ .chezmoi.sourceDir }}/setup/preserve-claude-md"
+exec sh "{{ .chezmoi.workingTree }}/setup/preserve-claude-md"

@@ -7,10 +7,10 @@ include: *.conf
 include: *.toml
 include: executable_*
 # The spelling lint's own dictionary and tests carry British forms as data.
-exclude: private_dot_local/bin/executable_us-spelling-lint
+exclude: home/private_dot_local/bin/executable_us-spelling-lint
 exclude: tests/test-us-spelling-lint.sh
 # tmux names its options with the British spelling (display-panes-colour); the config cannot change them.
-exclude: dot_tmux.conf
+exclude: home/dot_tmux.conf
 # A changelog section records a released change as it was written, in the file and its monthly archives.
 exclude: CHANGELOG.md
 exclude: CHANGELOG-

@@ -126,8 +126,9 @@ class Machine:
         for part in (source_path(".chezmoidata"), source_path(".chezmoitemplates")):
             shutil.copytree(ROOT / part, self.base / part)
         for data in ROOT.glob(source_path(".chezmoidata.*")):
-            shutil.copy(data, self.base)
-        self.write(self.base / ".chezmoiignore", "setup/\ntests/\n")
+            shutil.copy(data, self.base / source_path())
+        shutil.copy(ROOT / ".chezmoiroot", self.base)
+        self.write(self.base / source_path(".chezmoiignore"), "")
         subprocess.run(["git", "init", "-q", str(self.base)], check=True, env=self.env)
 
         origin = tmp / "layer-origin"
@@ -290,7 +291,7 @@ def test_a_source_path_with_a_quote_and_a_blank_does_not_break_the_merge(tmp_pat
 def test_an_installed_fleet_decl_wins_over_the_sources_own(tmp_path, on_path):
     machine = Machine(tmp_path, fragment=ASKS, extra=(SHIPPED,))
     # The base of this rig would replace it with its own: here it is one of the machine's alone.
-    machine.write(machine.base / ".chezmoiignore", "setup/\ntests/\n.local/bin/fleet-decl\n")
+    machine.write(machine.base / source_path(".chezmoiignore"), ".local/bin/fleet-decl\n")
     tool = machine.home / ".local/bin/fleet-decl"
     machine.write(tool, "#!/bin/sh\necho /installed/data\n")
     tool.chmod(0o755)
@@ -356,7 +357,7 @@ def test_a_safe_apply_that_leaves_the_settings_short_is_not_exit_0(tmp_path):
 def test_a_base_apply_that_fails_for_another_reason_stops_before_the_layer(tmp_path):
     machine = broken_install(tmp_path)
     machine.write(machine.layer / FRAGMENT, GOOD)
-    machine.write(machine.base / "run_before_fail.sh", "#!/bin/sh\nexit 1\n")
+    machine.write(machine.base / source_path("run_before_fail.sh"), "#!/bin/sh\nexit 1\n")
     done = machine.safe_apply()
     assert done.returncode != 0, done.stdout + done.stderr
     assert machine.deployed.read_text() == BROKEN
@@ -672,7 +673,7 @@ def test_with_a_wrong_shape_deployed_the_gate_flags_an_uncaptured_file(tmp_path)
     machine = Machine(tmp_path, fragment=shaped(declared={"hooks": "x"}))
     machine.apply()
     assert machine.deployed.exists()
-    machine.write(machine.base / "dot_aaa", "from the base\n")
+    machine.write(machine.base / source_path("dot_aaa"), "from the base\n")
     machine.write(machine.home / ".aaa", "by hand\n")
     done = machine.safe_apply()
     assert done.returncode != 0 and "UNCAPTURED  .aaa" in done.stdout, done.stdout + done.stderr
@@ -691,7 +692,7 @@ def installed(tmp_path) -> Machine:
 
 
 @pytest.mark.parametrize("where,file,said", [
-    ("base", "dot_broken.tmpl", "`chezmoi status` failed"),
+    ("base", source_path("dot_broken.tmpl"), "`chezmoi status` failed"),
     ("layer", "dot_broken.tmpl", "`chezmoi-overlay status` failed"),
     ("layer", ".chezmoiignore", "`chezmoi-overlay managed` failed"),
 ])
@@ -704,7 +705,7 @@ def test_the_gate_refuses_when_it_cannot_look(tmp_path, where, file, said):
 
 
 @pytest.mark.parametrize("where,file,said", [
-    ("base", "dot_broken.tmpl", "`chezmoi status` failed"),
+    ("base", source_path("dot_broken.tmpl"), "`chezmoi status` failed"),
     ("layer", "dot_broken.tmpl", "`chezmoi-overlay status` failed"),
     ("layer", ".chezmoiignore", "`chezmoi-overlay managed` failed"),
 ])
