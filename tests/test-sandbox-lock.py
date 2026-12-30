@@ -535,7 +535,7 @@ def test_permissions_deny_holds_an_edit_rule_for_both_paths_base_first(tmp_path)
         "~/.dotlocal/gitconfig", "~/.zprofile", "~/.dotlocal/zprofile", "~/.ssh/config",
         "~/.dotlocal/ssh/config", "~/.config/autostart/**", "~/.config/environment.d/**", "~/.config/sway/**",
         "~/.config/i3/**", "~/.local/share/fnm/**", "~/Library/Application Support/fnm/**", "~/.fnm/**",
-        "~/.config/git/**")]
+        "~/.config/git/**", "~/.homebrew/**", "~/.dotlocal/Brewfile.role")]
     out = merge(tmp_path, h)
     assert out["permissions"]["deny"] == base, out["permissions"]
     # where no domain declares a deny list, the live file's rules follow the base's, each once

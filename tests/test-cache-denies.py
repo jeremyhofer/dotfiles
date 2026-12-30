@@ -38,7 +38,7 @@ DIRS = REPO / source_path("run_after_create-sandbox-deny-dirs.sh.tmpl")
 YAY, PYENV, HOOKS, CHEZMOI = ".cache/yay", ".cache/mise/python/pyenv", ".cache/pre-commit", ".cache/chezmoi"
 LEDGER = ".local/state/dotfiles"
 # What a shell, a hook, git, ssh, Claude Code, mise, chezmoi, a unit or a login reads or runs at its start,
-# under the home folder.
+# under the home folder, and the two lists that `brew bundle` runs as Ruby code.
 START_ROWS = (
     ".zshenv", ".zshrc",
     ".dotlocal/zshenv", ".dotlocal/zshrc", ".dotlocal/claude/**", ".dotlocal/hooks/**",
@@ -53,7 +53,7 @@ START_ROWS = (
     ".gitconfig", ".dotlocal/gitconfig", ".zprofile", ".dotlocal/zprofile", ".ssh/config",
     ".dotlocal/ssh/config", ".config/autostart/**", ".config/environment.d/**", ".config/sway/**",
     ".config/i3/**", ".local/share/fnm/**", "Library/Application Support/fnm/**", ".fnm/**",
-    ".config/git/**",
+    ".config/git/**", ".homebrew/**", ".dotlocal/Brewfile.role",
 )
 pytestmark = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
 
