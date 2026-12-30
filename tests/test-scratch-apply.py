@@ -2573,7 +2573,12 @@ class CatchingUp(Rehearsal):
         self.saved = scratch.must("sh", "-c", block).splitlines()[-1:]
         self.apply_the_new()
         self.newer = self.look()
-        self.back = scratch.run("python3", str(self.home / KEPT / "go-back"))
+        # One kind takes the system's own Python: a Mac's is old, and Homebrew's comes first on PATH.
+        ledger = self.home / ".local/state/dotfiles/apply.log"
+        before = len(ledger.read_text().splitlines())
+        self.python = "/usr/bin/python3" if kind == "a layer without one" else "python3"
+        self.back = scratch.run(self.python, str(self.home / KEPT / "go-back"))
+        self.rows = [line.split("\t")[2:7] for line in ledger.read_text().splitlines()[before:]]
         self.end = self.look()
 
     def done(self, label, *args):
@@ -2664,6 +2669,33 @@ def assert_gone_back(done):
             done.returncode, "\n".join(lines[-15:]), done.stderr[-2000:]))
 
 
+def assert_both_switches_were_seen(said, rows, head):
+    """A person sets both switches in front of go-back, so that the old version's suites don't run. SAID is
+    what the program showed, ROWS the ledger's lines of the time, and HEAD the old commit. The hook after an
+    apply writes `deployed` before it reads its switch, so that one is proven by its words."""
+    rows = [row for row in rows if row[0] == "base" and row[1] not in ("targeted", "by-hand", "dry-run")]
+    applies = len(rows) // 3
+    seen = [(event, detail if event == "skipped" else "") for _base, event, _head, _source, detail in rows]
+    wrong = []
+    if not applies or seen != [("start", ""), ("skipped", "DOTFILES_SKIP_PRE_APPLY=1"), ("deployed", "")] * applies:
+        wrong.append("the ledger's lines are {}".format(rows))
+    if [row for row in rows if not head.startswith(row[2])]:
+        wrong.append("a line is not of the old commit")
+    for when, name in (("pre", "DOTFILES_SKIP_PRE_APPLY"), ("post", "DOTFILES_SKIP_POST_APPLY")):
+        if said.count("dotfiles {}-apply: SKIPPED by {}=1".format(when, name)) < max(applies, 1):
+            wrong.append("the {}-apply hook did not say that it saw {}".format(when, name))
+    if "through Nx (" in said or "slow suites pre-apply left" in said:
+        wrong.append("a hook started the suites")
+    if wrong:
+        raise AssertionError("; ".join(wrong))
+
+
+def traces_of_suites(home):
+    """What a run of the suites would leave: its logs, its result, and the packages it installs."""
+    state, source = home / ".local/state/dotfiles", home / ".local/share/chezmoi"
+    return sorted(path.name for path in [*state.glob("p*-apply*"), *source.glob("node_modules"), *source.glob(".nx")])
+
+
 @pytest.fixture(scope="module", params=KINDS)
 def caught_up(request, options):
     if options.overlay:
@@ -2684,13 +2716,15 @@ def test_go_back_gives_the_old_version_again(caught_up, capsys):
     changed = [name for name in names if run.start.get(name) != run.newer.get(name)]
     assert len(names) > 300 and len(changed) > 100, "the two versions were not both applied"
     assert_gone_back(run.back)
+    assert_both_switches_were_seen(run.back.stdout, run.rows, run.old)
+    assert traces_of_suites(run.home) == []
     assert_only_known_calls(run.scratch.standins)
     said = not_as_it_was(run.start, run.end)
     assert not said, said
     with capsys.disabled():
-        print("\ngone back with {}: {} managed paths, {} of them files or links, are as they were; the newer version had "
+        print("\ngone back with {}, by {}: {} managed paths, {} of them files or links, are as they were; the newer version had "
               "changed {}; other files that differ: {}".format(
-                  run.kind, len(names), len([n for n in names if "folder" not in run.start.get(n, "folder")]), len(changed),
+                  run.kind, run.python, len(names), len([n for n in names if "folder" not in run.start.get(n, "folder")]), len(changed),
                   " ".join(left_behind(run.start, run.end)) or "none"), end="")
 
 
@@ -2746,6 +2780,41 @@ def test_a_file_that_the_way_back_leaves_is_said():
 def test_only_the_last_line_says_that_it_has_gone_back(code, said, passes):
     with contextlib.nullcontext() if passes else pytest.raises(AssertionError, match="go-back exited"):
         assert_gone_back(argparse.Namespace(returncode=code, stdout=said, stderr=""))
+
+
+SWITCHED = ["dotfiles {}-apply: SKIPPED by DOTFILES_SKIP_{}_APPLY=1; more".format(w, w.upper()) for w in ("pre", "post")]
+ROWS = [["base", "start", "abc1234", "/s", ""], ["base", "skipped", "abc1234", "/s", "DOTFILES_SKIP_PRE_APPLY=1"],
+        ["base", "deployed", "abc1234", "/s", ""]]
+
+
+@pytest.mark.parametrize("said, rows, named", [
+    (SWITCHED, ROWS + [["overlay", "start", "f", "/l", ""], ["base", "targeted", "abc1234", "/s", "start"]], None),
+    (SWITCHED * 2, ROWS * 2, None),
+    (SWITCHED[1:], ROWS, "the pre-apply hook"),
+    (SWITCHED[:1], ROWS, "the post-apply hook"),
+    (SWITCHED, ROWS * 2, "the pre-apply hook"),
+    (SWITCHED, [], "the ledger's lines"),
+    (SWITCHED, [ROWS[0], ROWS[1][:4] + ["suites tools not installed: uv"], ROWS[2]], "the ledger's lines"),
+    (SWITCHED, [*ROWS, ["base", "post-start", "abc1234", "/s", ""]], "the ledger's lines"),
+    (SWITCHED, [row[:2] + ["fff1234"] + row[3:] for row in ROWS], "not of the old commit"),
+    ([*SWITCHED, "running the fast tier and the critical slow suites through Nx (Node v1"], ROWS, "started the suites"),
+], ids=["both seen", "two applies", "no word before", "no word after", "one apply of two", "no apply", "skipped for another reason",
+        "suites after it", "another version's hooks", "suites before it"])
+def test_each_hook_has_to_see_its_switch(said, rows, named):
+    with pytest.raises(AssertionError, match=named) if named else contextlib.nullcontext():
+        assert_both_switches_were_seen("\n".join(said), rows, "abc1234" + "0" * 33)
+
+
+def test_a_run_of_the_suites_leaves_traces(tmp_path):
+    state, source = tmp_path / ".local/state/dotfiles", tmp_path / ".local/share/chezmoi"
+    for folder in (state, source):
+        folder.mkdir(parents=True)
+    (state / "apply.log").write_text("x")
+    assert traces_of_suites(tmp_path) == []
+    (state / "pre-apply-1.log").write_text("x")
+    (state / "post-apply.last").write_text("x")
+    (source / "node_modules").mkdir()
+    assert traces_of_suites(tmp_path) == ["node_modules", "post-apply.last", "pre-apply-1.log"]
 
 
 def test_the_save_block_is_the_one_of_the_section():
