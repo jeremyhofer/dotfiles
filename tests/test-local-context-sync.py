@@ -55,6 +55,11 @@ class Env:
                     # Hermetic: the machine's own ~/.config/git/ignore must not reach any Git run.
                     "HOME": str(self.tmp / "fixture-home"),
                     "XDG_CONFIG_HOME": str(self.tmp / "fixture-xdg")})
+        # No automatic maintenance or gc: git starts them in the background after some commands, and their
+        # lock files then come and go while a case copies a git folder.
+        env.update({"GIT_CONFIG_COUNT": "2",
+                    "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+                    "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"})
         env.update({k: v for k, v in extra.items() if v is not None})
         for k, v in extra.items():
             if v is None:

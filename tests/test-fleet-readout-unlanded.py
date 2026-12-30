@@ -54,6 +54,11 @@ class World:
                         FLEET_QUEUE_TOOL=str(QUEUE_TOOL), FLEET_BRANCH_GONE_TOOL=str(GONE_TOOL), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
                         GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+        # No automatic maintenance or gc: git starts them in the background after some commands, and their
+        # lock files then come and go while a case copies a git folder.
+        self.env.update({"GIT_CONFIG_COUNT": "2",
+                         "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+                         "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"})
 
     def project(self, name, **keys):
         self.projects[name] = keys

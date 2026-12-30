@@ -287,6 +287,11 @@ sys.exit(int(os.environ.get("UV_STUB_RC", "0")))
         os.symlink(shutil.which("git"), self.bin / "git")
         os.symlink(shutil.which("dirname"), self.bin / "dirname")
         self.git("init", "-q")
+        # No automatic maintenance or gc: git starts them in the background after some commands, and their
+        # lock files then come and go while a case copies a git folder.
+        # In this repository's own config: some cases assert on the GIT_CONFIG_* names that a run passes on.
+        self.git("config", "maintenance.auto", "false")
+        self.git("config", "gc.auto", "0")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "one")
 
