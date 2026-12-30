@@ -57,6 +57,8 @@ Entries are newest first.
 - The section "Catching up from 2026-12-14 in one pass" had the way back as blocks to paste. A pasted block goes on
   after a failure. `setup/go-back` checks each step, stops with one line that says the state of the machine, and can be
   run again. The section's save step copies it into `~/dotfiles-before`.
+- The save step also keeps the commit and the status of the private layer's checkout. `go-back` takes that commit where
+  the layer's applies write no record. In that case uncommitted changes in the layer stop the save.
 - If that save step ran before this entry reached the machine, the section says how to copy the program there.
 
 ## 2026-12-29 (all that chezmoi reads moves into `home/`, a Mac gets `~/.homebrew/Brewfile`; ACTION before the apply, and for an old place in a layer)
@@ -1163,6 +1165,7 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    ```
 
    - Under 1, "deployed head" is the commit to note, for each layer. The base's checkout is already newer, so its `git log` doesn't show it.
+   - Under 1, `overlay  no apply recorded` with a private layer under 3 means that the layer's applies write no record. The session then asks the user if the layer's checkout was pulled or changed since its last apply. If it was, report it before part 2: the save keeps the commit that the checkout is on, and that one was then never applied.
    - This section fits a base whose deployed head is a commit dated before 2026-12-14. `git -C ~/.local/share/chezmoi show -s --format=%cs COMMIT` prints that date, with the deployed head in place of `COMMIT`. First read any entries between that commit and 2026-12-14. If the commit is dated 2026-12-14 or after it, skip this section and read the entries after your commit.
    - Under 8, a line names a worktree or clone that holds chezmoi data. The apply is refused until it has moved.
    - Under 9, Python must be 3.11 or newer for the `pre-commit` rebuild. The new Brewfile brings `uv` and Vale.
@@ -1206,10 +1209,23 @@ Where there is no private layer, do step 1 and go to part 3.
      done
      tar -cf "$keep/files.tar" -T "$keep/list" &&
      cp -p ~/.local/share/chezmoi/CHANGELOG.md ~/.local/share/chezmoi/setup/go-back "$keep/" && [ -s "$keep/go-back" ] &&
-     ~/.local/bin/apply-status > "$keep/apply-status.txt" ) && echo saved
+     ~/.local/bin/apply-status > "$keep/apply-status.txt" &&
+     if chezmoi-overlay source-path >/dev/null 2>&1; then
+       kept=yes
+       t=$(chezmoi-overlay git -- rev-parse --show-toplevel) && git -C "$t" rev-parse HEAD > "$keep/overlay-head" &&
+         chezmoi-overlay status --exclude=scripts > "$keep/overlay-status.txt" || kept=no
+       if ( sed -n '/^overlay/,$p' "$keep/apply-status.txt" | grep -q 'deployed head' ); then :
+       else
+         [ $kept = yes ] || { echo "not saved: the commit of the private layer could not be kept" >&2; exit 1; }
+         c=$(git -C "$t" status --porcelain --untracked-files=normal) && [ -z "$c" ] ||
+           { echo "not saved: first commit the changes in $t, on the branch it is on" >&2; exit 1; }
+       fi
+     fi ) && echo saved
    ```
 
    - The folder now holds `go-back`, the program that "Going back" runs. It prints "saved" only if that copy is there.
+   - Where there is a private layer, the folder also holds the commit that its checkout is on (`overlay-head`), and the output of `chezmoi-overlay status --exclude=scripts` (`overlay-status.txt`).
+   - Where `apply-status` names no commit for the layer, that commit is the only one to go back to. So "saved" isn't printed if it can't be kept, or if the layer's checkout has uncommitted changes. The line says which. For uncommitted changes, commit them on the branch that the checkout is on. Then give the folder another name, and run the block again.
    - If the folder exists already and "saved" was printed for it, go on. The first copy is the good one, so don't save again.
    - If the folder exists and "saved" never printed, give the folder another name and run the block again.
    - **Only where heading 18 names a file or a folder:** the user moves it out of the base's checkout, with this block. No file is deleted: each run moves what it finds into a new folder, `~/dotfiles-before/stray.…`. Right: the last line is "no stray file is left". If it isn't, mend what the errors above it name, and run the block again.
@@ -1366,19 +1382,22 @@ So the steps are:
 
    The program says each step it takes. It looks first, and changes nothing until every check has passed. Then it puts both sources on the commits that `apply-status.txt` names, and applies the old version in each layer. Last, it moves aside what only the new version had, and puts the saved files back.
 
-   - **It asks no question.** It first copies each file that the apply would change into `~/dotfiles-before/going-back`, and then lets the apply replace it.
+   Where `apply-status.txt` names no commit for the private layer, the program takes the commit that the save kept. It says so, and shows the id.
+
+   - **It asks no question.** It first copies each file, link and folder that the apply would replace or delete into `~/dotfiles-before/going-back`, and then lets the apply go ahead.
+   - **One thing it can't do for you.** Where a file, or a link that leads to no folder, stands where the old version has a folder, chezmoi reads no further. The program stops, names it, and says to move it to another place.
    - **It deletes nothing of the user's.** What only the new version had goes to `leftover-files` in that folder, under its own path. To undo one, move it back.
    - **It replaces the files that `~/dotfiles-before/list` names:** the Claude settings, the agents and both configs. So are the fleet config and record, the `kb` config and the user's own Homebrew lists. Each edit made to one of them since the save is undone. A copy of each is in a `before-unpack` folder there.
 
    **The last line is the one that counts.**
 
-   - "Gone back." The machine is on the old version. Go on with step 3.
-   - "Gone back, but a script still fails:" and its name. All else is on the old version. Report the script, and go on with step 3. Each apply from then on runs it again, until it works.
+   - "Gone back." The machine is on the old version, and no script failed. Go on with step 3.
+   - "Gone back, but a script still fails:" and its name. All else is on the old version. Report the script, and go on with step 3. Each apply from then on runs it again, until it works. So does each new run of the program. It does the whole way again. It says "Gone back." only after the script works, and ends the same way until then. A new run undoes each edit to a listed file since the run before, and keeps a copy.
    - "Stopped, and the machine is as before:" The new version is still in place. The line says what failed and what to do. Do that, and run the program again, or stay on the new version.
    - "Stopped, partly gone back:" Some of the old version is in place. Do what the line says, and run the same command again: it goes on from what it finds. Run no other apply, and switch no branch.
    - "Stop, change nothing more, and report." Report that line and the lines above it. The line names the step and the state of the machine.
 
-   A script that fails stops the program. Do what the script says, and run the program again. If the same script fails again, the program applies the rest past it, and the last line says so. It never goes past `preserve-claude-md` or `check-required-brew-tools`, which stop on purpose.
+   A script that fails stops the program. Do what the script says, and run the program again. If the same script fails again, the program applies the rest past it, and the last line says so. It never counts `preserve-claude-md` or `check-required-brew-tools` as such a script: they stop on purpose, and the program stops with them.
 3. Restart the Claude daemon, at the machine and not over SSH: `claude daemon stop --any`. Then open a new terminal.
 4. Start each seat. The old tool may refuse a handoff that the new one placed. It dates that file by its first commit. If it does, record the file again: `fleet-canonicals handoff <seat> --set <its handoff file>`.
 5. Check: one commit in a repository of the user's own, one session, and `apply-status`. After "a script still fails", it says `incomplete` for that layer.

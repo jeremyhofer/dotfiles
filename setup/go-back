@@ -6,10 +6,13 @@ folder by its own: `python3 ~/dotfiles-before/go-back`. It looks first and chang
 a stop has to give back, puts both sources on the commits that apply-status.txt names, applies them,
 moves aside what only the newer version had, and puts the saved files back.
 
+Where apply-status.txt names no commit for the private layer, it takes the one the save step kept.
+
 A stop before an apply has written anything gives the machine back as it was. After that, run it again
 and it goes on from what it finds. It deletes nothing and overwrites no saved copy: each run keeps its
 copies in a numbered folder below ~/dotfiles-before/going-back*. The last line is the one that counts.
-Exit 0 gone back, 3 gone back with a script that still fails, 1 stopped.
+Exit 0 gone back, 3 gone back with a script that still fails, 1 stopped. After exit 3, each later run
+goes the whole way again, until the script works.
 
 Standard library only, and Python 3.9 syntax: macOS's own python3 may run it."""
 import filecmp
@@ -28,6 +31,8 @@ KEEP = Path(__file__).resolve().parent
 SOURCES = {}    # each layer's checkout, as its own chezmoi names it
 TOOLS = {"base": "chezmoi", "overlay": "chezmoi-overlay"}
 NAMES = {"base": "the base", "overlay": "the private layer"}
+# What the old version's tests print where they refuse an apply, in its own words.
+ABORTED = ("Apply ABORTED", "apply ABORTED", "apply refused")
 # Scripts that stop an apply to protect something: never gone past.
 ON_PURPOSE = ("preserve-claude-md", "check-required-brew-tools")
 SCRIPT_FAILED = re.compile(r"(?m)^chezmoi: (\S+): exit status \d+")
@@ -155,11 +160,21 @@ class GoingBack:
         self.check_interrupt()
         if code:
             say(err.rstrip())
+            # chezmoi reads no further where a file stands in the way of a folder.
+            for name in self.folders(layer):
+                path = HOME / name
+                if os.path.lexists(path) and not path.is_dir():
+                    raise Stop("%s is not a folder, and the old version has a folder there" % path,
+                               "Move it to another place, keeping it, and run this again")
             if DOWNLOAD.search(err):
                 raise Stop("a download failed while chezmoi status read %s" % NAMES[layer],
                            "Run this again once that server can be reached")
             raise Stop("chezmoi status failed for %s" % NAMES[layer])
         return out
+
+    def folders(self, layer):
+        """The folders that the version now checked out manages."""
+        return self.run([TOOLS[layer], "managed", "--include=dirs"])[1].splitlines()
 
     def managed(self, layer):
         what = "chezmoi managed failed for %s" % NAMES[layer]
@@ -219,13 +234,19 @@ class GoingBack:
                 heads[layer] = re.sub(r"-dirty$", "", head.group(1))
         if "base" not in heads:
             raise Stop("apply-status.txt names no deployed head for the base", "Don't go on; report it")
+        # A layer whose applies write no record: the commit its checkout was on at the save.
+        kept = KEEP / "overlay-head"
+        if "overlay" not in heads and kept.is_file() and kept.read_text().strip():
+            heads["overlay"] = kept.read_text().strip()
+            say("  apply-status.txt names no commit for the private layer: taking %s, the commit its"
+                " checkout was on at the save." % heads["overlay"])
         return heads
 
     def layers(self, heads):
         has = bool(shutil.which("chezmoi-overlay")) and self.run(["chezmoi-overlay", "source-path"])[0] == 0
         if has != ("overlay" in heads):
-            raise Stop("apply-status.txt %s a private layer, and chezmoi-overlay %s one on this machine"
-                       % (("names", "finds no") if not has else ("names no commit for", "finds")), "Don't go on; report it")
+            raise Stop("the save has %s the private layer, and chezmoi-overlay finds %s on this machine"
+                       % (("a commit for", "none") if not has else ("no commit for", "one")), "Don't go on; report it")
         return ["base", "overlay"] if has else ["base"]
 
     def clean(self, layer):
@@ -366,24 +387,33 @@ class GoingBack:
     # --- step 4: apply --------------------------------------------------------------------------------
 
     def copy_asked(self, layer):
-        """A copy of each file that the apply would change, so that no question has to be asked."""
+        """A copy of each file, link and folder that the apply would replace or delete, so that no
+        question has to be asked."""
         folder = fresh(self.folder, "asked")
+        stays = None    # the folders that the old version has as folders, asked for when needed
         for line in self.status(layer, "--exclude=scripts").splitlines():
-            path = HOME / line[3:]
-            if line[1] not in "MD" or not os.path.lexists(path) or (line[1] == "M" and path.is_dir() and not path.is_symlink()):
+            name = line[3:]
+            path = HOME / name
+            if line[1] not in "MD" or not os.path.lexists(path):
                 continue
-            target = folder / layer / line[3:]
-            if not os.path.lexists(target):
-                try:
-                    copy(path, target)
-                except OSError as e:
-                    raise Stop("%s could not be copied before the apply (%s)" % (path, e.strerror or "see it"),
-                               "Make it readable, and run this again")
+            if line[1] == "M" and path.is_dir() and not path.is_symlink():
+                stays = set(self.folders(layer)) if stays is None else stays
+                if name in stays:
+                    continue    # it stays a folder, and what it holds has lines of its own
+            target = folder / layer / name
+            # Below a link already copied, the path leads out of the copies.
+            if any(p.is_symlink() for p in target.parents if folder in p.parents) or os.path.lexists(target):
+                continue
+            try:
+                copy(path, target)
+            except OSError as e:
+                raise Stop("%s could not be copied before the apply (%s)" % (path, e.strerror or "see it"),
+                           "Make it readable, and run this again")
 
     def failure(self, layer, out):
         """What a failed apply means."""
         names = SCRIPT_FAILED.findall(out)
-        if "Apply ABORTED" in out:
+        if any(words in out for words in ABORTED):
             if "worktree" in out:
                 say("Do not remove a worktree, whatever the lines above say: move its folder aside, or stop.")
             if layer == "overlay":
@@ -414,10 +444,11 @@ class GoingBack:
             say("  that script failed before too: applying the rest of %s past it." % NAMES[layer])
             code, out, _ = self.run([TOOLS[layer], "apply", "--force", "--keep-going"], stream=True)
             others = [line for line in out.splitlines() if line.startswith("chezmoi: ") and not SCRIPT_FAILED.match(line)]
-            if not others and SCRIPT_FAILED.findall(out):
-                self.still += SCRIPT_FAILED.findall(out)
+            names = SCRIPT_FAILED.findall(out)
+            if not others and names and not any(p in n for n in names for p in ON_PURPOSE):
+                self.still += names
                 code = 0
-        if code == 0 and "Apply ABORTED" not in out:
+        if code == 0 and not any(words in out for words in ABORTED):
             self.write(stage="written")
             self.check_interrupt()
             return
@@ -490,7 +521,8 @@ class GoingBack:
         self.step = "put back"
         say("Put back: the saved files once more, since the apply merged into them.")
         self.unpack()
-        self.write(stage="done")
+        # With a script that still fails, a later run goes the whole way again, and so sees if it works.
+        self.write(stage="written" if self.still else "done", still=sorted(set(self.still)))
 
     # --- giving back ----------------------------------------------------------------------------------
 
@@ -581,7 +613,11 @@ class GoingBack:
             self.folder, self.rec = None, {}
             self.keep(*self.look())
         else:
-            say("Going on with an earlier run that stopped partly gone back.")
+            if self.rec.get("still"):
+                say("An earlier run ended with a script that still fails: %s. Going on, so that it runs again."
+                    % ", ".join(self.rec["still"]))
+            else:
+                say("Going on with an earlier run that stopped partly gone back.")
             self.saved_names()
         self.switch()
         self.apply_all()

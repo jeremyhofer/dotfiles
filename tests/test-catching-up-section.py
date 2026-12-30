@@ -415,6 +415,7 @@ def saving(home):
     home.put(".local/share/chezmoi/CHANGELOG.md", "steps")
     home.put(".local/share/chezmoi/setup/go-back", "program")
     home.tool("apply-status", "echo deployed head abc")
+    home.tool("chezmoi-overlay", "exit 1")
     return block("mkdir -m 700")
 
 
@@ -439,6 +440,75 @@ def test_saved_is_not_printed_without_the_program(home, program):
         path.write_text(program)
     code, out = home.run(save)
     need(code != 0 and "saved" not in out.split(), "save: it printed saved with no program")
+
+
+RECORDED = "printf 'base     apply\\n         deployed head abc at x\\noverlay  apply\\n         deployed head def at x\\n'"
+UNRECORDED = "printf 'base     apply\\n         deployed head abc at x\\noverlay  no apply recorded\\n'"
+
+
+def with_layer(home, status, state=""):
+    """The save block, on a machine with a private layer that is a real checkout. STATE is a shell line
+    of the stand-in for `chezmoi-overlay`, run before all else."""
+    save = saving(home)
+    layer = home.root / "layer"
+    git = ["git", "-C", str(layer), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "init", "-q", str(layer)], check=True)
+    home.put("layer/f", "applied")
+    subprocess.run([*git, "add", "f"], check=True)
+    subprocess.run([*git, "commit", "-qm", "c"], check=True)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout
+    home.tool("apply-status", status)
+    home.tool("chezmoi-overlay", state + '\ncase "$1" in source-path) echo "$HOME/layer";; git) echo "$HOME/layer";;\n'
+              'status) echo " M .dot/a $*";; esac')
+    return save, head
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+@pytest.mark.parametrize("status", [RECORDED, UNRECORDED])
+def test_the_save_step_keeps_the_layers_commit_and_status(home, shell, status):
+    save, head = with_layer(home, status)
+    code, out = home.run(save, shell)
+    need(code == 0 and out.rstrip().endswith("saved"), "save: it did not print saved: " + out)
+    need(home.read("dotfiles-before/overlay-head") == head, "save: the layer's commit isn't kept")
+    need(home.read("dotfiles-before/overlay-status.txt") == " M .dot/a status --exclude=scripts\n",
+         "save: the layer's status isn't kept")
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+@pytest.mark.parametrize("failing", ['[ "$1" != git ] || exit 1', '[ "$1" != status ] || exit 1'])
+def test_saved_is_not_printed_where_an_unrecorded_layers_commit_cannot_be_kept(home, shell, failing):
+    save, _head = with_layer(home, UNRECORDED, failing)
+    code, out = home.run(save, shell)
+    need(code != 0 and "saved" not in out.split(), "save: it printed saved with no commit of the layer")
+    need("not saved" in out, "save: no line says why")
+
+
+def test_a_recorded_layer_needs_no_kept_commit(home):
+    save, _head = with_layer(home, RECORDED, '[ "$1" != git ] || exit 1')
+    code, out = home.run(save)
+    need(code == 0 and out.rstrip().endswith("saved"), "save: a recorded layer was refused: " + out)
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+def test_saved_is_not_printed_for_an_unrecorded_layer_with_uncommitted_changes(home, shell):
+    save, _head = with_layer(home, UNRECORDED)
+    home.put("layer/new", "x")
+    code, out = home.run(save, shell)
+    need(code != 0 and "saved" not in out.split(), "save: it printed saved over uncommitted changes")
+    need(re.search(r"(?i)commit", out), "save: the line doesn't say to commit them first")
+
+
+def test_a_recorded_layer_with_uncommitted_changes_is_saved(home):
+    save, _head = with_layer(home, RECORDED)
+    home.put("layer/new", "x")
+    code, out = home.run(save)
+    need(code == 0 and out.rstrip().endswith("saved"), "save: a recorded layer was refused: " + out)
+
+
+def test_the_first_look_explains_a_layer_with_no_record():
+    text = section()
+    need("no apply recorded" in text and re.search(r"pulled or changed since its last apply", text),
+         "look: the text does not say what a layer with no record means")
 
 
 def going_back():

@@ -54,11 +54,18 @@ def script(word, text):
 PRE = """#!/bin/sh
 [ ! -e "$HOME/interrupt" ] || { kill -INT 0; sleep 5; }
 if [ -e "$HOME/suites-fail" ]; then
-  echo "Remove each worktree that holds one, or bring its branch up to date with main. Apply ABORTED, nothing was deployed." >&2
+  cat "$HOME/suites-fail" >&2
   exit 1
 fi
 case $CHEZMOI_ARGS in *settings.json*) [ ! -e "$HOME/merge-fails" ] || { echo "Apply ABORTED, nothing was deployed." >&2; exit 1; };; esac
 """
+# What the old version prints where its tests refuse an apply, as its apply-suites.py has it.
+ABORTS = {
+    "nested-data": "  Remove each worktree that holds one, or bring its branch up to date with main (data files "
+                   "identical to the checkout's change nothing). Apply ABORTED, nothing was deployed.\n",
+    "suite": "dotfiles pre-apply: a suite failed -- apply ABORTED, nothing was deployed:\n",
+    "no-log": "dotfiles pre-apply: no temp file for the log; apply refused\n",
+}
 MODIFY = """#!/bin/sh
 cat >/dev/null
 printf '{"v":"%s","fragment":"%%s"}\\n' "$(cat "$HOME/.dotlocal/claude/settings-declared" 2>/dev/null)"
@@ -71,11 +78,13 @@ exit 0
 
 
 class Machine:
-    def __init__(self, root, moved=True, layer=True, old_extra=None):
+    def __init__(self, root, moved=True, layer=True, old_extra=None, unrecorded=False, layer_extra=None,
+                 layer_gone=()):
         self.home = root / "h"
         self.shims = root / "shims"
         self.tmp = root
         self.layer = layer
+        self.unrecorded = unrecorded
         self.keep = self.home / "dotfiles-before"
         self.base = self.home / ".local/share/chezmoi"
         self.over = self.home / ".local/share/chezmoi-overlay"
@@ -86,7 +95,7 @@ class Machine:
             tool.chmod(0o755)
         self.make_base(moved, old_extra or {})
         if layer:
-            self.make_layer()
+            self.make_layer(layer_extra or {}, layer_gone)
         for name, text in (("old-only", "THEIRS"), ("list.yaml", "record")):
             self.put("Devel/" + name, text)
         (self.home / "Devel/mani.yaml").symlink_to("list.yaml")
@@ -97,11 +106,13 @@ class Machine:
         self.record_apply()
         self.put(".claude/agents/theirs.md", "THEIRS")
         self.put(".claude/settings.json", "SAVED")
-        # Part 2: the new version is pulled, and the save block runs.
-        self.switch("main")
+        # Part 2: the base's new version is pulled, and the save block runs. The layer is never pulled: its
+        # new commit is made after the save.
+        self.switch("main", [self.base])
         done = self.run(["sh", "-c", save_block()])
         need(done[0] == 0 and done[1].rstrip().endswith("saved"), "setup: the save block failed: " + done[1])
         # Part 3: the new version, applied.
+        self.switch("main")
         self.config("new")
         self.apply()
 
@@ -174,17 +185,17 @@ class Machine:
         if moved:
             new[".chezmoiroot"] = "home\n"
             new["home/.chezmoiignore"] = ".gitignore\n"
-        gone = [n for n in old if n.startswith(("dot_", "run_"))] if moved else \
+        gone = [n for n in old if n.startswith(("dot_", "run_", "symlink_", "exact_"))] if moved else \
             ["dot_claude/standards", "dot_local/bin/executable_kb"]
         self.commit(self.base, new, gone)
 
-    def make_layer(self):
+    def make_layer(self, extra, gone):
         self.make_repo(self.over)
         self.commit(self.over, {"dot_overlay": "old", "dot_dotlocal/claude/settings-declared": "old",
-                                "run_onchange_after_merge.sh.tmpl": MERGE})
+                                "run_onchange_after_merge.sh.tmpl": MERGE, **extra})
         self.git(self.over, "branch", "old-version")
         self.commit(self.over, {"dot_overlay": "new", "dot_dotlocal/claude/settings-declared": "new",
-                                "dot_dot/new": "layer's new"})
+                                "dot_dot/new": "layer's new"}, gone)
 
     def config(self, version):
         hook = '[data]\nv = "%s"\n[hooks.apply.pre]\ncommand = "sh"\nargs = ["%s/tests/pre-apply.sh"]\n'
@@ -192,8 +203,8 @@ class Machine:
         if self.layer:
             self.put(".config/chezmoi/overlay/chezmoi.toml", '[data]\nv = "%s"\n' % version)
 
-    def switch(self, branch):
-        for repo in self.repos():
+    def switch(self, branch, repos=None):
+        for repo in repos or self.repos():
             self.git(repo, "switch", "-q", branch)
 
     def repos(self):
@@ -207,7 +218,8 @@ class Machine:
             self.ok(tool, "apply", "--force", "--no-tty")
 
     def record_apply(self):
-        for name, repo in zip(("base", "overlay"), self.repos()):
+        # A layer whose own config has no apply hooks writes no line of its own.
+        for name, repo in zip(("base",) if self.unrecorded else ("base", "overlay"), self.repos()):
             for event in ("start", "deployed"):
                 self.ok("apply-status", "append", "--source", str(repo), name, event)
         (self.keep.parent / "status-now").write_text(self.ok("apply-status"))
@@ -226,9 +238,16 @@ class Machine:
         for path in self.shims.iterdir():
             path.unlink()
 
-    def go(self):
-        """(exit code, output, last line) of the saved program."""
-        code, out = self.run([PYTHON, str(self.keep / "go-back")])
+    def go(self, patch=None):
+        """(exit code, output, last line) of the saved program. PATCH is run inside it first, where
+        no stand-in for a command can reach the fault."""
+        args = [PYTHON, str(self.keep / "go-back")]
+        if patch:
+            wrapper = self.tmp / "wrapper.py"
+            wrapper.write_text("import runpy, shutil, sys\n%s\nsys.argv = sys.argv[1:]\n"
+                               "runpy.run_path(sys.argv[0], run_name='__main__')\n" % patch)
+            args.insert(1, str(wrapper))
+        code, out = self.run(args)
         lines = out.strip().splitlines()
         return code, out, lines[-1] if lines else ""
 
@@ -399,6 +418,7 @@ def unknown_commit(m):
 
 
 def no_layer_head(m):
+    (m.keep / "overlay-head").unlink(missing_ok=True)
     status = m.keep / "apply-status.txt"
     status.write_text(status.read_text().split("\noverlay")[0] + "\n")
 
@@ -490,13 +510,14 @@ def test_a_step_that_fails_before_the_first_write(make, case):
     gone_back(m)
 
 
-def test_the_old_base_refuses_by_its_tests(make):
+@pytest.mark.parametrize("words", ABORTS)
+def test_the_old_base_refuses_by_its_tests(make, words):
     m = make()
-    m.put("suites-fail")
+    m.put("suites-fail", ABORTS[words])
     before = m.picture()
     code, out, last = m.go()
     stopped_as_before(m, before, code, last, "tests")
-    need("Do not remove a worktree" in out, "abort: no line of its own about the worktree")
+    need(("Do not remove a worktree" in out) == ("worktree" in ABORTS[words]), "abort: the worktree line")
     (m.home / "suites-fail").unlink()
     code, out, last = m.go()
     need(code == 0, "abort: run again: " + out)
@@ -536,7 +557,7 @@ def test_a_run_that_was_killed_before_the_first_write_is_given_back_first(make):
     code, out, last = m.go()
     need(code != 0 and not m.branch(m.base), "killed: the run was not killed while it was switched")
     m.unshim()
-    m.put("suites-fail")
+    m.put("suites-fail", ABORTS["suite"])
     code, out, last = m.go()
     need(m.branch(m.base) == "main" and m.read(".zshrc") == "new" and "as before" in last, "killed: " + out)
 
@@ -585,6 +606,17 @@ def test_a_script_that_fails_stops_and_the_next_run_keeps_going(make):
     need(code == 3 and last.startswith("Gone back, but a script still fails:") and "gen" in last, "keep going: " + out)
     gone_back(m)
     need(list(m.keep.glob("going-back*/before-unpack*/.claude/settings.json")), "keep going: no copy before the second unpack")
+    for _ in range(2):    # and each later run, until the script works
+        code, out, last = m.go()
+        need(code == 3 and last.startswith("Gone back, but a script still fails:") and "gen" in last, "later: " + out)
+        gone_back(m)
+    need('"gen.sh"' in "".join(p.read_text() for p in m.keep.glob("going-back*/record.json")), "later: not in the record")
+    (m.home / "broken-gen").unlink()
+    m.put("ran")
+    code, out, last = m.go()
+    need(code == 0 and last.startswith("Gone back.") and "gen" in m.read("ran").split(), "mended: " + out)
+    code, out, last = m.go()
+    need(code == 0 and last.startswith("Gone back."), "mended, once more: " + out)
 
 
 AFTER_THE_WRITE = {
@@ -631,6 +663,292 @@ def test_a_file_that_cannot_be_moved_aside_stops(make):
         locked.chmod(0o700)
     partly(code, last, "move")
     finish(m)
+
+
+# --- what an apply would replace or delete is copied first ------------------------------------------
+
+KINDS = ("file", "link", "folder", "gone")          # what the old version has at a name; "gone": it removes it
+DISKS = ("file", "link", "folder", "missing")       # what the person has there
+
+
+def leaves(path, at=""):
+    """{place below PATH: what is there} for each file and link, following no link."""
+    if path.is_symlink():
+        return {at: "-> " + os.readlink(path)}
+    if path.is_dir():
+        found = {}
+        for child in path.iterdir():
+            found.update(leaves(child, at + "/" + child.name))
+        return found
+    return {at: path.read_bytes()} if path.exists() else {}
+
+
+def pair_sources():
+    old = {".chezmoiremove": "".join(".p-gone-%s\n" % d for d in DISKS)}
+    for d in DISKS:
+        old["dot_p-file-" + d] = "old"
+        old["symlink_dot_p-link-" + d] = "Devel/list.yaml\n"
+        old["dot_p-folder-%s/keep" % d] = "old"
+    old["exact_dot_p-exact/keep"] = "old"
+    return old
+
+
+def test_each_thing_the_apply_would_replace_or_delete_is_copied_first(make):
+    m = make(old_extra=pair_sources())
+    # A file where the old version has a folder has a case of its own: chezmoi can't read past it.
+    names = [".p-%s-%s" % (kind, disk) for kind in KINDS for disk in DISKS if (kind, disk) != ("folder", "file")]
+    shutil.rmtree(m.home / ".p-folder-file")
+    for name in names:
+        path, disk = m.home / name, name.rsplit("-", 1)[1]
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+        if disk == "file":
+            m.put(name, "mine " + name)
+        elif disk == "link":          # a relative link to a folder that holds a file of the same name
+            m.put("Devel/other%s/keep" % name, "theirs " + name)
+            path.symlink_to("Devel/other" + name)
+        elif disk == "folder":
+            m.put(name + "/keep", "mine " + name)
+            m.put(name + "/deep/mine", "deep " + name)
+    m.put(".p-exact/mine", "extra")
+    m.put(".p-exact/sub/mine", "extra too")
+    names.append(".p-exact")
+    before = {name: leaves(m.home / name) for name in names}
+    theirs = leaves(m.home / "Devel")
+    code, out, last = m.go()
+    need(code == 0 and last.startswith("Gone back."), "pairs: " + out)
+    lost = []
+    for name in names:
+        now = leaves(m.home / name)
+        copies = [leaves(p) for p in m.keep.glob("going-back*/asked*/base/" + name)]
+        for at, was in before[name].items():
+            if now.get(at) != was and not any(c.get(at) == was for c in copies):
+                lost.append(name + at)
+    need(not lost, "pairs: lost, with no copy: %s" % lost)
+    need(leaves(m.home / "Devel") == theirs, "pairs: what a link of the person's leads to has changed")
+
+
+@pytest.mark.parametrize("there", ["file", "link"])
+def test_a_file_where_the_old_version_has_a_folder_stops_and_is_kept(make, there):
+    m = make(old_extra={"dot_p-folder/keep": "old"})
+    shutil.rmtree(m.home / ".p-folder")
+    mine = m.put(".p-folder" if there == "file" else "Devel/aim", "my own")
+    if there == "link":
+        (m.home / ".p-folder").symlink_to("Devel/aim")
+    before = m.picture()
+    code, out, last = m.go()
+    stopped_as_before(m, before, code, last, ".p-folder is not a folder", "Move it")
+    need(mine.read_text() == "my own", "in the way: changed")
+    (m.home / ".p-folder").rename(m.home / "mine-moved")
+    code, out, last = m.go()
+    need(code == 0 and m.read(".p-folder/keep") == "old", "in the way, moved: " + out)
+
+
+def test_a_copy_that_differs_stops(make):
+    m = make()
+    m.put(".zshrc", "my own line")
+    before = m.picture()
+    code, out, last = m.go(patch="real = shutil.copy2\n"
+                                 "def bad(source, target, **kw):\n"
+                                 "    real(source, target, **kw)\n"
+                                 "    if '/asked' in str(target):\n"
+                                 "        open(target, 'a').write('x')\n"
+                                 "shutil.copy2 = bad")
+    stopped_as_before(m, before, code, last, "differs")
+
+
+# --- a private layer whose applies write no record --------------------------------------------------
+
+def test_a_layer_without_a_record_goes_back_to_the_commit_of_the_save(make):
+    m = make(unrecorded=True)
+    need("deployed head" not in (m.keep / "apply-status.txt").read_text().split("\noverlay")[1],
+         "setup: the layer has a record")
+    kept = m.head(m.over, "old-version").strip()
+    need((m.keep / "overlay-head").read_text().strip() == kept, "unrecorded: the save kept another commit")
+    need((m.keep / "overlay-status.txt").is_file(), "unrecorded: the save kept no status")
+    code, out, last = m.go()
+    need(code == 0 and last.startswith("Gone back."), "unrecorded: " + out)
+    gone_back(m)
+    need(any("names no commit for the private layer" in line and kept in line for line in out.splitlines()),
+         "unrecorded: it does not say which commit it took")
+
+
+def test_a_commit_that_apply_status_names_wins(make):
+    m = make()
+    (m.keep / "overlay-head").write_text(m.head(m.over, "main"))
+    code, out, last = m.go()
+    need(code == 0, "wins: " + out)
+    gone_back(m)
+    need("names no commit" not in out, "wins: it says that it took the kept commit")
+
+
+# --- each check, with a case that fails without it ---------------------------------------------------
+
+def test_a_change_in_a_checkout_stops_the_switch_of_a_later_run(make):
+    m = make()
+    m.put("broken-gen")
+    code, out, last = m.go()
+    partly(code, last)
+    m.git(m.base, "switch", "-q", "main")
+    mine = m.put(".local/share/chezmoi/new-file", "x")
+    code, out, last = m.go()
+    partly(code, last, "uncommitted")
+    need(m.branch(m.base) == "main" and mine.exists(), "later switch: it switched")
+
+
+@pytest.mark.parametrize("moves", [False, True])
+def test_the_layers_scripts_are_forgotten_only_where_the_newer_version_dropped_one(make, moves):
+    lay = {"run_onchange_after_lay.sh": script("lay", "1")}
+    m = make(layer_extra=lay, layer_gone=list(lay) if moves else ())
+    m.put("ran")
+    code, out, last = m.go()
+    need(code == 0, "layer records: " + out)
+    need(("lay" in m.read("ran").split()) == moves, "layer records: ran %s" % m.read("ran"))
+
+
+EVERY = {"run_after_every.sh": script("every", "1")}
+
+
+def test_another_script_that_fails_on_a_later_run_stops(make):
+    m = make(old_extra=EVERY)
+    m.put("broken-gen")
+    code, out, last = m.go()
+    partly(code, last, "gen")
+    (m.home / "broken-gen").unlink()
+    m.put("broken-every")
+    code, out, last = m.go()
+    partly(code, last, "every")
+
+
+BREW = {"run_after_check-required-brew-tools.sh": script("brew", "1")}
+
+
+def test_a_script_that_stops_on_purpose_after_a_write_is_never_passed(make):
+    m = make(old_extra={**BREW, "run_after_zz-later.sh": script("later", "1")})
+    m.put("broken-brew")
+    for _ in range(2):
+        m.put("ran")
+        code, out, last = m.go()
+        partly(code, last, "on purpose", "check-required-brew-tools")
+        need("later" not in m.read("ran").split(), "on purpose: a script after it ran")
+
+
+# It sorts after `gen`, so it is reached only past the script that failed.
+LATE = {"run_after_zz-check-required-brew-tools.sh": script("brew", "1")}
+
+
+def test_a_script_that_stops_on_purpose_is_not_counted_as_one_that_still_fails(make):
+    m = make(old_extra=LATE)
+    m.put("broken-gen")
+    code, out, last = m.go()
+    partly(code, last, "gen")
+    m.put("broken-brew")
+    code, out, last = m.go()
+    partly(code, last, "on purpose", "check-required-brew-tools")
+
+
+def test_another_fault_beside_the_known_script_stops(make):
+    m = make()
+    m.put("broken-gen")
+    code, out, last = m.go()
+    partly(code, last, "gen")
+    m.shim("chezmoi", "apply*--keep-going*", '"%s" "$@"; echo "chezmoi: odd fault" >&2; exit 1' % CHEZMOI)
+    code, out, last = m.go()
+    partly(code, last)
+
+
+def test_an_interrupt_during_an_apply_that_works_stops_at_once(make):
+    m = make()
+    m.shim("chezmoi", "apply*", 'trap "" INT; "%s" "$@" && { : > "$HOME/interrupt-came"; kill -INT $PPID; sleep 1; }; exit 0'
+           % CHEZMOI)
+    m.shim("chezmoi-overlay", "status*", '[ ! -e "$HOME/interrupt-came" ] || : > "$HOME/interrupt-passed"')
+    code, out, last = m.go()
+    partly(code, last, "interrupted")
+    need(not (m.home / "interrupt-passed").exists(), "interrupt: a further command ran")
+
+
+@pytest.mark.parametrize("target", ["apply", "keep"])
+def test_a_file_changed_after_chezmoi_wrote_it_is_not_taken_for_applied(make, target):
+    m = make()
+    change = 'echo changed > "$HOME/.zz"' if target == "apply" else 'echo changed > "$HOME/.claude/settings.json"'
+    m.shim("chezmoi", "apply*", '"%s" "$@"; s=$?; %s; exit $s' % (CHEZMOI, change))
+    code, out, last = m.go()
+    if target == "apply":
+        partly(code, last, "reach", ".zz")
+    else:       # a saved file is put back in the last step, so a change to it is no fault
+        need(code == 0 and m.read(".claude/settings.json") == "SAVED", "changed saved file: " + out)
+
+
+def test_a_source_that_an_apply_moved_stops(make):
+    m = make()
+    m.shim("chezmoi-overlay", "apply*", '"%s" "$@" && git -C "$HOME/.local/share/chezmoi" -c user.name=t '
+           '-c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m x; exit 0'
+           % (m.home / ".local/bin/chezmoi-overlay"))
+    code, out, last = m.go()
+    partly(code, last, "no longer on its old commit")
+    finish(m)
+
+
+def test_nothing_is_moved_aside_from_behind_a_link_of_the_old_version(make):
+    m = make(old_extra={"symlink_dot_zlink": "Devel\n"})
+    # The newer version has a folder there, with a file whose name the person's own folder has too.
+    (m.home / ".zlink").unlink()
+    m.put(".zlink/old-only", "newer")
+    m.commit(m.base, {"home/dot_zlink/old-only": "newer"})
+    status = m.keep / "apply-status.txt"
+    need("deployed head" in status.read_text(), "setup: no record")
+    code, out, last = m.go()
+    need(code == 0, "link: " + out)
+    need(m.read("Devel/old-only") == "THEIRS", "link: the person's file behind the link was moved")
+
+
+def test_giving_back_keeps_what_it_takes_out_of_the_way(make):
+    m = make()
+    m.shim("chezmoi", '*"state delete"*')
+    code, out, last = m.go()
+    need(code != 0, "undone: " + out)
+    kept = [p.read_text() for p in m.keep.glob("going-back*/undone*/.claude/settings.json")]
+    need(kept == ["SAVED"], "undone: not moved and kept: %s" % kept)
+
+
+def test_giving_back_says_where_a_branch_moved_meanwhile(make):
+    m = make()
+    m.shim("chezmoi", '*"state delete"*', 'git -C "$HOME/.local/share/chezmoi" update-ref refs/heads/main old-version; exit 1')
+    code, out, last = m.go()
+    need(code != 0 and last.startswith("Stop, change nothing more, and report.") and "as before" not in last,
+         "moved branch: " + last)
+
+
+def test_giving_back_puts_the_leftover_folder_back(make):
+    m = make()
+    m.put(".local/share/chezmoi/home/x/stray.log", "ignored")
+    before = m.picture()
+    m.shim("chezmoi", '*"state delete"*')
+    code, out, last = m.go()
+    m.unshim()
+    need("leftover home/" in out, "leftover: it was not moved aside first")
+    stopped_as_before(m, before, code, last)
+
+
+def test_a_finished_way_back_is_not_called_so_after_the_sources_moved(make):
+    m = make()
+    code, out, last = m.go()
+    need(code == 0, "finished: " + out)
+    m.git(m.base, "switch", "-q", "main")
+    code, out, last = m.go()
+    need(code != 0 and "have moved since" in last and m.branch(m.base) == "main", "moved since: " + out)
+
+
+@pytest.mark.parametrize("sig", ["TERM", "HUP"])
+def test_a_closed_terminal_or_a_stop_signal_gives_the_machine_back(make, sig):
+    m = make()
+    before = m.picture()
+    m.shim("chezmoi", '*"state delete"*', 'trap "" TERM HUP; kill -%s $PPID; sleep 1; exit 0' % sig)
+    code, out, last = m.go()
+    m.unshim()
+    stopped_as_before(m, before, code, last, "interrupted")
 
 
 if __name__ == "__main__":
