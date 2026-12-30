@@ -20,8 +20,8 @@
 #
 # Usage:
 #   brew-inventory                  # full machine state (tap/brew/cask/mas) to stdout
-#   brew-inventory --delta [BASE]   # only entries NOT already in BASE (default: the deployed
-#                                   #   base Brewfile) -> the role-fragment delta to paste
+#   brew-inventory --delta [BASE]   # only entries NOT already in BASE (default: the Brewfile of
+#                                   #   the checkout this is in) -> the role-fragment delta to paste
 #                                   #   under the `instance_eval(base)` line of a Brewfile.role
 # Exit: 0 ok; 2 if brew (or --delta's BASE) is missing.
 set -eu
@@ -30,7 +30,7 @@ set -eu
 # path containing "//". Harmless for file I/O and fatal the moment such a path is compared
 # textually against one a tool reports back normalized. Strip it once, here.
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
-BASE_DEFAULT="$HOME/.local/share/chezmoi/Brewfile"
+BASE_DEFAULT="$(cd "$(dirname "$0")/.." && pwd)/Brewfile"
 mode=full
 base="$BASE_DEFAULT"
 while [ $# -gt 0 ]; do

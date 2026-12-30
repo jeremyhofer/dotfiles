@@ -210,7 +210,7 @@ tree test-skill-page-check.py   **
 # --- the map, and the runs of the suites ---------------------------------------------------------
 test-coverage-map.py   tests/coverage.map tools/nx/suites.js setup/overlay-doctor
 refs test-coverage-map.py  setup/login-places setup/outside-denies home/private_dot_local/bin/executable_fleet-canonicals-queue
-test-skill-page-check.py  setup/skill-page-check .skill-page-limits
+test-skill-page-check.py  setup/skill-page-check setup/.skill-page-limits
 test-small-env.py      tests/small_env.py tests/seed-uv-cache.py tests/coverage.map tests/test-zshrc-omz-cache.py tests/test-worktrees-subvolume.py tests/test-mise-installed.py tests/test-mise-strict.py tests/test-wt-fetch-base.sh
 test-apply-suites.py   tests/apply-suites.py tests/test-chezmoi-skips-worktrees.py tests/seed-uv-cache.py tests/pre-apply.sh tests/post-apply.sh home/.chezmoi.toml.tmpl home/private_dot_local/bin/executable_apply-status home/private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl home/dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl home/private_Library/LaunchAgents/local.dotfiles.nightly-audit.plist.tmpl home/.chezmoiignore tests/source_copy.py setup/publish-check tools/nx/suites.js home/private_dot_local/bin/executable_fleet-slot home/private_dot_local/bin/executable_install-test-gate home/private_dot_local/bin/executable_git-staged-run home/private_dot_local/bin/executable_repo-read home/.chezmoiscripts/run_onchange_after_start-user-timers.sh.tmpl home/dot_config/systemd/user/disk-audit.service home/dot_config/systemd/user/disk-audit.timer home/dot_config/systemd/user/machine-snapshot.service home/dot_config/systemd/user/machine-snapshot.timer home/.chezmoidata.yaml home/.chezmoidata/*
 test-apply-status.py   home/private_dot_local/bin/executable_apply-status home/private_dot_local/bin/executable_land home/private_dot_local/bin/executable_repo-read
@@ -396,7 +396,7 @@ test-typo-lint.py                   home/private_dot_local/bin/executable_typo-l
 test-git-toolchain-floor.py         home/private_dot_local/bin/executable_git-toolchain-floor home/private_dot_local/bin/executable_hook-launcher home/private_dot_local/bin/executable_fleet-decl home/dot_gitconfig
 test-python39-lint.py               home/private_dot_local/bin/** tests/test-python39-syntax.sh tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
 test-us-spelling-lint.sh            home/private_dot_local/bin/executable_us-spelling-lint home/private_dot_local/bin/executable_fleet-decl
-test-bootstrap-mac.py               bootstrap-mac.sh
+test-bootstrap-mac.py               setup/bootstrap-mac.sh
 test-wt-bootstrap.sh                home/private_dot_local/bin/executable_wt-bootstrap
 test-wt-config-gen.sh               home/private_dot_local/bin/executable_wt-config-gen home/private_dot_local/bin/executable_fleet-decl home/dot_config/worktrunk/base.toml.tmpl home/dot_config/worktrunk/worktree-dir.tmpl home/.chezmoitemplates/worktrunk.worktree-dir home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoiscripts/run_onchange_after_generate-worktrunk-config.sh.tmpl
 # It reads every template in the source, wherever it is, so any edit re-runs it (a template-only glob

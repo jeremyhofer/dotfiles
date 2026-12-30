@@ -20,10 +20,10 @@ overwrites it).
 
 | Tool | What it does |
 |------|--------------|
-| `../bootstrap-mac.sh` | macOS entry point: foundation → `brew bundle` → default Node (fnm, or `mise install` on a machine whose chezmoi config sets `miseActive = true`) → **guarded apply** → overlay bootstrap stages. Re-runnable; `sh bootstrap-mac.sh node` (any of `foundation bundle node chezmoi bootstrapd`) runs only the stages named. |
-| `setup/scaffold-overlay <dir>` | Create a brand-new overlay source skeleton (self-documented) to fill in. From a checkout that is not `~/.local/share/chezmoi`, set `SKEL=<checkout>/overlay-skeleton`. |
+| `setup/bootstrap-mac.sh` | macOS entry point: foundation → `brew bundle` → default Node (fnm, or `mise install` on a machine whose chezmoi config sets `miseActive = true`) → **guarded apply** → overlay bootstrap stages. Re-runnable; `sh setup/bootstrap-mac.sh node` (any of `foundation bundle node chezmoi bootstrapd`) runs only the stages named. |
+| `setup/scaffold-overlay <dir>` | Create a brand-new overlay source skeleton (self-documented) to fill in. The stubs are those of the checkout the program is in; `SKEL=<dir>` names others. |
 | `setup/overlay-doctor` | **Compliance audit**: checks an overlay has every required Tier-B (private-vocab) + Tier-C (domain) piece present and filled; fail-loud, read-only. Runnable from the base checkout alone. For a layer that is not at `~/.local/share/chezmoi-overlay`, set `OVERLAY_SRC=<dir>`. |
-| `setup/skill-page-check [checkout]` | **Skill page limit**: refuses a `SKILL.md` over 14,000 bytes, or over its own figure in the checkout's `.skill-page-limits`. That list lies in `setup/`, else at the top, and it only shrinks. Read-only. |
+| `setup/skill-page-check [checkout]` | **Skill page limit**: refuses a `SKILL.md` over 14,000 bytes, or over its own figure in the checkout's `.skill-page-limits`. That list lies in the checkout's `setup/`, else at its top, and it only shrinks. Read-only. |
 | `setup/external-pins check` | Says which pinned third-party archive (`.chezmoidata.yaml`) has a newer version. Every apply runs it. `bump <name>` moves a pin: it writes the version, a commit's date and the archive's checksum, and prints the page to read before you commit. |
 | `setup/adopt-audit` | **Pre-apply safety check**: for every path an apply would write, flags any *differing* file already deployed there that isn't yet in source (base or overlay). It also passes `~/.dotlocal/claude/settings-declared` as it was after the overlay's last apply. It refuses where `chezmoi status` or `managed` fails. Non-zero exit = capture or repair first. |
 | `setup/chezmoi-safe-apply` | **Guarded apply**: runs `adopt-audit` as a gate, backs up every would-change file, shows the diff, asks to confirm, then applies base then overlay. Then it checks that the Claude settings hold what the overlay declares. |
@@ -47,10 +47,10 @@ checkout **before** anything is applied (they're plain scripts here on purpose).
 
 ## The ordered flow
 
-Run `bootstrap-mac.sh`; it does step 1, then the guarded apply's gate stops it until the overlay is ready — do
+Run `sh setup/bootstrap-mac.sh`; it does step 1, then the guarded apply's gate stops it until the overlay is ready — do
 steps 2–3, then re-run and it proceeds. Steps 2–3 need your judgment (and are where a Claude session helps).
 
-1. **Foundation** — `sh bootstrap-mac.sh` (installs/verifies CLT + Homebrew, or only verifies them where
+1. **Foundation** — `sh setup/bootstrap-mac.sh` (installs/verifies CLT + Homebrew, or only verifies them where
    the machine sets `installFoundation = false`; runs `brew bundle`, sets a default Node). No `$HOME` config is touched yet.
 2. **Scaffold the overlay** *(only if this domain has no overlay yet)* —
    `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay`, then fill in the skeleton. `git init` it, add
@@ -66,7 +66,7 @@ steps 2–3, then re-run and it proceeds. Steps 2–3 need your judgment (and ar
    Run `setup/adopt-audit` as you go to see what's still uncaptured.
 4. **Audit** — `sh setup/adopt-audit`. It must pass (nothing uncaptured) before the apply. This is also the gate
    inside step 5, so a clean audit here means the apply won't stop.
-5. **Guarded apply** — re-run `sh bootstrap-mac.sh` (or `sh setup/chezmoi-safe-apply` directly). It: gates on
+5. **Guarded apply** — re-run `sh setup/bootstrap-mac.sh` (or `sh setup/chezmoi-safe-apply` directly). It: gates on
    `adopt-audit`, **backs up** every file it will change to `~/.bootstrap-backups/<timestamp>/`, shows the diff,
    asks to confirm, then applies the base and then the overlay.
 6. **Verify** — open a fresh shell; confirm the expected config is in place and overlay overrides landed where you

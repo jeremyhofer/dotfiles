@@ -7,15 +7,15 @@
 # Foundation (Xcode CLT + Homebrew) installs what is missing by the standard public methods, unless
 # the machine's ~/.config/chezmoi/chezmoi.toml sets installFoundation = false, when it says what is
 # missing and stops instead. Run this from a checkout of the base repo:
-#   sh bootstrap-mac.sh     (chezmoi source = this repo; the overlay is set up by chezmoi).
-#   sh bootstrap-mac.sh node chezmoi    (only the named stages, in the order given; the stages are
-#                                        foundation, bundle, node, chezmoi, bootstrapd)
+#   sh setup/bootstrap-mac.sh     (chezmoi source = this repo; the overlay is set up by chezmoi).
+#   sh setup/bootstrap-mac.sh node chezmoi    (only the named stages, in the order given; the stages are
+#                                              foundation, bundle, node, chezmoi, bootstrapd)
 set -eu
 
 log() { printf '\n=== %s ===\n' "$1"; }
 die() { printf 'bootstrap-mac: %s\n' "$1" >&2; exit 1; }
 
-REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 # --- Foundation: Xcode CLT + Homebrew, installed by the standard public methods unless the machine
 #     switches that off. installFoundation in the [data] of the generated base chezmoi config, never

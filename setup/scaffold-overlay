@@ -5,7 +5,8 @@
 # Usage: scaffold-overlay <DEST_DIR>   (DEST_DIR must be new/empty)
 set -eu
 DEST="${1:?usage: scaffold-overlay <DEST_DIR>}"
-SKEL="${SKEL:-$HOME/.local/share/chezmoi/overlay-skeleton}"
+# The stubs of the checkout this file is in, unless SKEL names others.
+SKEL="${SKEL:-$(cd "$(dirname "$0")/.." && pwd)/overlay-skeleton}"
 [ -d "$SKEL" ] || { echo "scaffold-overlay: skeleton not found: $SKEL" >&2; exit 2; }
 if [ -e "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
   echo "scaffold-overlay: $DEST is not empty — refusing to scaffold over it" >&2; exit 1

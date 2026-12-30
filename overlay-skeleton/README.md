@@ -97,8 +97,7 @@ Every session can then read that login. The doctor prints the line each time.
 Run both commands from the base checkout.
 
 1. `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay` copies these stubs (renaming `.example`
-   off). If the checkout is not `~/.local/share/chezmoi`, put `SKEL=<checkout>/overlay-skeleton`
-   before the command.
+   off).
 2. Fill in every stub; each required one carries a `FIXME(overlay-doctor)` line — delete it once real.
 3. Run `sh setup/overlay-doctor` — it fails loudly until every required Tier-B/C piece is present and
    filled. If this layer is not at `~/.local/share/chezmoi-overlay`, put `OVERLAY_SRC=<dir>` before it.

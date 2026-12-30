@@ -12,8 +12,7 @@ Everything here is optional. A machine with only the base is a working, generic 
 1. `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay` copies the stubs in
    [`overlay-skeleton/`](../../overlay-skeleton/) into a new private chezmoi source, renaming
    `.example` off. Its [`README.md`](../../overlay-skeleton/README.md) says which stubs are optional. It
-   looks for the stubs in `~/.local/share/chezmoi`. From a base checkout anywhere else, name them:
-   `SKEL=<checkout>/overlay-skeleton sh setup/scaffold-overlay <dir>`.
+   copies the stubs of the base checkout that it is in, wherever that is.
 2. Fill in each stub. A required one carries a `FIXME(overlay-doctor)` line until it is real. Where
    the domain has nothing for `dot_dotlocal/Brewfile.role`, `dot_dotlocal/ssh/config` or
    `dot_dotlocal/zshenv.tmpl`, a file that holds only a comment is enough.

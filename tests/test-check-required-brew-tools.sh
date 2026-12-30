@@ -26,7 +26,7 @@ out=$(env -i PATH="/usr/bin:/bin" BREW_PREFIXES="$prefixdir" sh "$script" "$brew
 echo "-- missing case --"; echo "$out"
 [ "$rc" -ne 0 ] || { echo "FAIL: expected non-zero exit when a REQUIRED tool is missing"; exit 1; }
 printf '%s\n' "$out" | grep -qF 'fakerequiredtool' || { echo "FAIL: message does not name the missing tool"; exit 1; }
-printf '%s\n' "$out" | grep -qF 'brew bundle' || { echo "FAIL: message does not name the fix"; exit 1; }
+printf '%s\n' "$out" | grep -qF "brew bundle --file \"$brewfile\"" || { echo "FAIL: the fix does not name the list that was read"; exit 1; }
 printf '%s\n' "$out" | grep -qF 'unrelatedtool' && { echo "FAIL: flagged a formula with no REQUIRED marker"; exit 1; } || true
 printf '%s\n' "$out" | grep -qF '"chezmoi"' && { echo "FAIL: flagged a formula with no REQUIRED marker"; exit 1; } || true
 

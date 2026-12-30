@@ -37,4 +37,11 @@ for f in dot_dotlocal/git-leak-markers dot_dotlocal/git-leak-sensitive LEAK-EXAM
   [ -f "$tmp/new-overlay/$f" ] || { echo "FAIL: $f stub"; exit 1; }
 done
 echo "ok:   Tier-B/C stubs land, with the files that the four checks read"
+# Without SKEL the stubs are those of the checkout the program is in, wherever that is.
+mkdir -p "$tmp/elsewhere/setup" "$tmp/elsewhere/overlay-skeleton" "$tmp/home/.local/share/chezmoi/overlay-skeleton"
+cp "$script" "$tmp/elsewhere/setup/"
+: > "$tmp/elsewhere/overlay-skeleton/own"
+: > "$tmp/home/.local/share/chezmoi/overlay-skeleton/other"
+HOME="$tmp/home" sh "$tmp/elsewhere/setup/scaffold-overlay" "$tmp/by-place" >/dev/null || { echo "FAIL: no stubs found by its own place"; exit 1; }
+[ "$(ls "$tmp/by-place")" = own ] || { echo "FAIL: the stubs are not its own checkout's: $(ls "$tmp/by-place")"; exit 1; }
 echo "PASS"

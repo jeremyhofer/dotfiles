@@ -20,7 +20,7 @@ mise.toml, else its `.nvmrc`, on both paths: written in each accepted way it is 
 without that key, or with it only in another table, leaves the pin to `.nvmrc`; a value the reader
 cannot take, and a mise.toml and `.nvmrc` that disagree, stop the stage before anything installs.
 
-Nothing real is installed: the script runs one stage (`sh bootstrap-mac.sh node`) as a copy in a
+Nothing real is installed: the script runs one stage (`sh setup/bootstrap-mac.sh node`) as a copy in a
 scratch "repository" with its own `.nvmrc` (and, where a test writes one, `mise.toml`), HOME is a scratch directory, and PATH holds only stub
 `fnm` and `mise` programs that record each call, beside links to the few system utilities the
 script uses. The machine's own fnm and mise are never on that PATH.
@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-SCRIPT = HERE.parent / "bootstrap-mac.sh"
+SCRIPT = HERE.parent / "setup" / "bootstrap-mac.sh"
 PIN = "26.13.0"
 OTHER = "26.14.1"
 UTILITIES = ("sed", "grep", "sort", "tail", "cat", "dirname")
@@ -75,7 +75,8 @@ class Machine:
         self.fnm_ls = root / "fnm-ls"
         for d in (self.home, self.repo, self.stubs):
             d.mkdir()
-        shutil.copy(SCRIPT, self.repo / "bootstrap-mac.sh")
+        (self.repo / "setup").mkdir()
+        shutil.copy(SCRIPT, self.repo / "setup" / "bootstrap-mac.sh")
         (self.repo / ".nvmrc").write_text(PIN + "\n")
         for name in UTILITIES:
             real = shutil.which(name)
@@ -103,7 +104,7 @@ class Machine:
         env = {"HOME": str(self.home), "PATH": str(self.stubs), "STUB_LOG": str(self.log),
                "FNM_LS_FILE": str(self.fnm_ls), "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
                **self.extra_env}
-        return subprocess.run([shutil.which("sh"), str(self.repo / "bootstrap-mac.sh"), *stages],
+        return subprocess.run([shutil.which("sh"), str(self.repo / "setup" / "bootstrap-mac.sh"), *stages],
                               env=env, capture_output=True, text=True, timeout=60)
 
     def calls(self, tool: str) -> list[str]:
@@ -323,6 +324,22 @@ def test_an_unknown_stage_is_refused(m):
     assert r.returncode != 0
     assert "nodes" in r.stderr
     assert m.log.read_text() == ""
+
+
+def test_the_other_stages_take_their_files_from_the_checkout_above_the_script(m):
+    """The checkout is not at chezmoi's own place, where another one lies."""
+    other = m.home / ".local/share/chezmoi/setup"
+    other.mkdir(parents=True)
+    for checkout in (m.repo / "setup", other):
+        (checkout / "chezmoi-safe-apply").write_text(f'echo "safe-apply of {checkout.parent}" >> "$STUB_LOG"\n')
+    m.stub("brew", '#!/bin/sh\nprintf \'brew %s\\n\' "$*" >> "$STUB_LOG"\n')
+    m.stub("chezmoi", '#!/bin/sh\nprintf \'chezmoi %s\\n\' "$*" >> "$STUB_LOG"\n')
+    (m.stubs / "sh").symlink_to(shutil.which("sh"))
+    r = m.run("bundle", "chezmoi")
+    assert r.returncode == 0, r.stderr
+    assert m.log.read_text().splitlines() == [
+        f"brew bundle --file {m.repo}/Brewfile", f"chezmoi --no-pager init {m.repo} --verbose",
+        f"safe-apply of {m.repo}"]
 
 
 if __name__ == "__main__":

@@ -83,7 +83,7 @@ shrinks.
 - Python 3, `uv`, and the Node version [`mise.toml`](mise.toml) pins, for the test suites. Until
   they are installed, an apply skips the suites and says so.
 
-On a Mac, `bootstrap-mac.sh` installs the rest from the [`Brewfile`](Brewfile), and Python 3 is the
+On a Mac, `sh setup/bootstrap-mac.sh` installs the rest from the [`Brewfile`](Brewfile), and Python 3 is the
 system's own `python3`. On Arch:
 
 ```sh
@@ -110,9 +110,8 @@ diff and asks before changing anything.
 
 **Starting your own private layer:** `sh setup/scaffold-overlay <dir>` copies
 [`overlay-skeleton/`](overlay-skeleton/) with a stub for every piece, and `sh setup/overlay-doctor`
-reports what is still missing. From a clone that is not at `~/.local/share/chezmoi`, set
-`SKEL=<clone>/overlay-skeleton` for the first. For a layer that is not at
-`~/.local/share/chezmoi-overlay`, set `OVERLAY_SRC=<dir>` for the second.
+reports what is still missing. For a layer that is not at `~/.local/share/chezmoi-overlay`, set
+`OVERLAY_SRC=<dir>` for the second.
 
 ## Keeping a machine current
 

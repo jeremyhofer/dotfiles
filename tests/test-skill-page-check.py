@@ -89,7 +89,7 @@ def test_this_checkout_is_within_its_limits():
 
 @pytest.mark.parametrize("path", [
     source_path("dot_claude/skills/demo/SKILL.md"), ".claude/skills/demo/SKILL.md",
-    "overlay-skeleton/dot_claude/skills/demo/SKILL.md", ".skill-page-limits",
+    "overlay-skeleton/dot_claude/skills/demo/SKILL.md", "setup/.skill-page-limits",
     "setup/skill-page-check",
 ])
 def test_a_commit_of_this_path_runs_this_suite(path):

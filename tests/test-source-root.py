@@ -116,8 +116,8 @@ def test_a_placeholder_passes_by_what_it_is(tmp_path):
 # --- what may sit at the top ---------------------------------------------------------------------
 
 TOP = set("""
-    .chezmoiroot .claude .codespellrc .githooks .gitignore .skill-page-limits .us-spelling-lint
-    .verify-task-io.toml AGENTS.md Brewfile CHANGELOG.md CLAUDE.md README.md bootstrap-mac.sh docs loops
+    .chezmoiroot .claude .codespellrc .githooks .gitignore .us-spelling-lint
+    .verify-task-io.toml AGENTS.md Brewfile CHANGELOG.md CLAUDE.md README.md docs loops
     mise.toml nx.json overlay-skeleton package-lock.json package.json setup tests tools
 """.split()) | {SOURCE_DIR}
 # The tracked links in .claude/skills/ reach their pages through these. Each is excused while it is a link.

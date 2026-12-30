@@ -56,7 +56,7 @@ done
 
 if [ -n "$missing" ]; then
   printf '%s\n' "chezmoi apply: refusing -- required tool(s) not on PATH:$missing" >&2
-  printf '%s\n' "  fix: brew bundle --file \"\$(chezmoi source-path)/Brewfile\", then re-run: chezmoi apply" >&2
+  printf '%s\n' "  fix: brew bundle --file \"$BREWFILE\", then re-run: chezmoi apply" >&2
   exit 1
 fi
 
