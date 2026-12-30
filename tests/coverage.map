@@ -545,3 +545,7 @@ tree test-text-places.py **
 # --- the source folder itself: its entries, its scripts for each switch, the apply and the Git hooks
 test-source-root.py  .chezmoiroot home/.chezmoiscripts/** home/.chezmoiignore home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/** home/.chezmoitemplates/** home/private_dot_local/bin/** home/dot_config/** home/dot_homebrew/** home/dot_gitconfig setup/check-required-brew-tools tests/source_copy.py
 tree test-source-root.py **
+# It leaves with the suite, when the move into home/ has been applied on every machine.
+test-layout-compare.py  tests/source_copy.py
+refs test-layout-compare.py .claude/skills/brew-and-brewfiles .claude/skills/dotfiles-layout-and-bootstrap .claude/skills/dotfiles-update
+tree test-layout-compare.py home/** setup/** mise.toml tests/apply-suites.py tools/nx/suites.js
