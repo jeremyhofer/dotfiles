@@ -470,6 +470,59 @@ def test_an_apply_on_macos_stops_where_the_check_for_required_tools_is_missing(t
         assert done.returncode != 0 and str(checker) in done.stderr and "skipping" not in done.stderr, done.stderr
 
 
+FAKE_BREW = """#!/bin/sh
+# `brew bundle --file LIST`: put a program in place for each `brew "x"` line of LIST.
+[ "$1 $2" = "bundle --file" ] && [ $# -eq 3 ] || exit 9
+sed -n 's/^brew "\\([^"]*\\)".*/\\1/p' "$3" | while read -r tool; do
+  printf '#!/bin/sh\\n' > "$HOME/.local/bin/$tool" && chmod +x "$HOME/.local/bin/$tool"
+done
+"""
+
+
+@needs_chezmoi
+def test_a_tool_that_only_the_new_brewfile_requires_stops_the_apply_before_a_file_is_written(tmp_path):
+    """The whole way of a Mac after a pull: refused by the checkout's copy, not by the one in the home
+    folder, then the printed command as it stands, then the apply."""
+    top, home = tmp_path / "top", tmp_path / "home"
+    old, new = 'brew "held-tool" # REQUIRED\n', 'brew "held-tool" # REQUIRED\nbrew "new-tool" # REQUIRED\n'
+    script, checker = source_path("run_before_check-required-brew-tools.sh.tmpl"), "setup/check-required-brew-tools"
+    for path in (".chezmoiroot", script, checker):
+        (top / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / path, top / path)
+    (top / BREWFILE).parent.mkdir()
+    (top / BREWFILE).write_text(new)
+    (top / source_path("dot_a-file")).write_text("x\n")
+    landed = home / ".homebrew" / "Brewfile"
+    landed.parent.mkdir(parents=True)
+    landed.write_text(old)
+    bins = home / ".local" / "bin"
+    bins.mkdir(parents=True)
+    for name, text in (("brew", FAKE_BREW), ("held-tool", "#!/bin/sh\n")):
+        (bins / name).write_text(text)
+        (bins / name).chmod(0o755)
+    config = tmp_path / "chezmoi.toml"
+    config.touch()
+    env = {"HOME": str(home), "PATH": f"{bins}:/usr/bin:/bin", "BREW_PREFIXES": str(bins), "TMPDIR": str(tmp_path)}
+
+    def apply():
+        return subprocess.run(
+            [CHEZMOI, "--config", str(config), "--source", str(top), "--destination", str(home), "--persistent-state",
+             str(tmp_path / "state.db"), "--cache", str(tmp_path / "cache"), "--override-data",
+             json.dumps({"chezmoi": {"os": "darwin"}}), "apply", "--force"],
+            env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    refused = apply()
+    assert refused.returncode != 0 and "not on PATH: new-tool\n" in refused.stderr, refused.stderr
+    assert landed.read_text() == old and not (home / ".a-file").exists()
+    command = f'brew bundle --file "{top / BREWFILE}"'
+    assert f"fix: {command}," in refused.stderr
+    fixed = subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True)
+    assert fixed.returncode == 0, fixed.stderr
+    done = apply()
+    assert done.returncode == 0, done.stderr
+    assert landed.read_text() == new and (home / ".a-file").exists()
+
+
 # Uses of the checkout's top, or of the source folder, with no path after them: {file: how many}.
 BARE = {
     source_path("run_onchange_after_install-git-hooks.sh.tmpl"): 1,
