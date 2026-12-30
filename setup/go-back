@@ -601,8 +601,7 @@ class GoingBack:
                    for y in self.rec["layers"]):
                 say("Gone back. This folder's way back was finished before, and nothing was changed now.")
                 return 0
-            raise Stop("this folder's way back is finished, and the sources have moved since",
-                       "Give ~/dotfiles-before another name, and save again")
+            raise Stop("this folder's way back is finished, and the sources have moved since")
         if stage == "changing":
             say("An earlier run was cut off before it wrote anything.")
         if stage not in ("written", "applying"):

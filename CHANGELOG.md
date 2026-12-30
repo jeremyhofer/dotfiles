@@ -1404,7 +1404,41 @@ So the steps are:
 
 What stays, and does no harm: empty folders of the new version, and the packages from the Brewfile. So do the new tools' records under `~/.local/state`, and the copies in `~/dotfiles-before`. The answers in `asks` stay there too, and the old version can't read them.
 
-To try again on another day: `git switch main` in both sources, give `~/dotfiles-before` another name, and start from part 1. If the last line said that a script still fails, first mend its cause. Then run an apply that ends without an error. Until then `apply-status` names the newer commit as deployed, and the save would keep the wrong one.
+To try again on another day, keep this order. It is the same whether the private layer's applies write a record or not. Where there is no private layer, skip steps 2 and 4.
+
+If the last line said that a script still fails, first mend its cause. Then run an apply that ends without an error. Until then `apply-status` names the newer commit as deployed, and the save would keep the wrong one.
+
+1. Give `~/dotfiles-before` another name, and switch only the base to `main`:
+
+   ```sh
+   if [ -e ~/dotfiles-before.1 ]; then echo "dotfiles-before.1 is there already: use another number"
+   else mv ~/dotfiles-before ~/dotfiles-before.1 && git -C ~/.local/share/chezmoi switch main; fi
+   ```
+
+   For another number, change it here and in step 2.
+2. The private layer stays on the commit that the program put it on. Don't switch it yet. Before the save, check that it is still there:
+
+   ```sh
+   sh <<'EOF'
+   old="$HOME/dotfiles-before.1"
+   if [ ! -r "$old/apply-status.txt" ]; then echo "stop and report: no apply-status.txt in $old"
+   elif sed -n '/^overlay/,$p' "$old/apply-status.txt" | grep -q 'deployed head'; then echo "go on: apply-status.txt names the layer's commit"
+   else
+     t=$(chezmoi-overlay git -- rev-parse --show-toplevel) && now=$(git -C "$t" rev-parse HEAD) || now=
+     if [ -n "$now" ] && [ "$now" = "$(cat "$old/overlay-head" 2>/dev/null)" ]; then echo "go on: the layer is on the commit that the save kept"
+     else echo "stop and report: the layer is not known to be on the commit that the save kept"; fi
+   fi
+   EOF
+   ```
+
+   Right: the line starts with "go on". If it starts with "stop and report", do that. A save of another commit would keep one that may never have been applied.
+3. Start from part 1, and do part 2, step 1. Right: the save prints "saved".
+4. After "saved", switch the layer to `main`:
+
+   ```sh
+   git -C ~/.local/share/chezmoi-overlay switch main
+   ```
+5. Go on with part 2, step 2. Make only the changes that `main` doesn't have yet. Part 1 looked at the old commit, so it lists changes that are there already. Then do part 3.
 
 ## 2026-12-25 (ACTION on a machine whose managed settings allow only managed hooks: set `claudeHooks = false`)
 

@@ -505,6 +505,38 @@ def test_a_recorded_layer_with_uncommitted_changes_is_saved(home):
     need(code == 0 and out.rstrip().endswith("saved"), "save: a recorded layer was refused: " + out)
 
 
+def compare_before_a_second_save(home, shell, record, kept, moved=False, folder=True):
+    """What the second try's comparison prints. KEEP is what the first save kept as the layer's commit:
+    True for the commit the layer is on, False for none. MOVED commits once more after that."""
+    _save, head = with_layer(home, "exit 1")
+    if folder:
+        layer = "         deployed head def at x" if record else "         no apply recorded"
+        home.put("dotfiles-before.1/apply-status.txt",
+                 "base     apply\n         deployed head abc at x\noverlay\n%s\n" % layer)
+        if kept:
+            home.put("dotfiles-before.1/overlay-head", head if kept is True else kept)
+    if moved:
+        subprocess.run(["git", "-C", str(home.root / "layer"), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "d", "--allow-empty"], check=True)
+    code, out = home.run(block('old="$HOME/dotfiles-before.1"'), shell)
+    need(code == 0, "compare: the block failed: " + out)
+    lines = out.strip().splitlines()
+    need(len(lines) == 1 and lines[0].startswith(("go on: ", "stop and report: ")), "compare: no one verdict: " + out)
+    return lines[0].split(":")[0]
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+@pytest.mark.parametrize("case,verdict", [
+    (dict(record=False, kept=True), "go on"),
+    (dict(record=False, kept=True, moved=True), "stop and report"),      # the layer was switched too early
+    (dict(record=False, kept=False), "stop and report"),
+    (dict(record=True, kept="0" * 40 + "\n"), "go on"),                 # pulled and not applied before the save
+    (dict(record=True, kept=False), "go on"),
+    (dict(record=False, kept=False, folder=False), "stop and report")])
+def test_the_second_try_compares_the_layer_before_it_saves(home, shell, case, verdict):
+    need(compare_before_a_second_save(home, shell, **case) == verdict, "compare: the wrong verdict")
+
+
 def test_the_first_look_explains_a_layer_with_no_record():
     text = section()
     need("no apply recorded" in text and re.search(r"pulled or changed since its last apply", text),
@@ -519,7 +551,9 @@ def test_going_back_is_one_command_from_the_saved_copy():
     text = going_back()
     need(re.findall(r"(?ms)^ *```sh\n(.*?)^ *```", text)[0].strip() == "python3 ~/dotfiles-before/go-back",
          "going back: the first block is not the one command")
-    need(len(re.findall(r"(?m)^ *```sh$", text)) == 2, "going back: more blocks than the command and the late copy")
+    before, again = text.split("\nTo try again on another day", 1)
+    need(len(re.findall(r"(?m)^ *```sh$", before)) == 2, "going back: more blocks than the command and the late copy")
+    need(len(re.findall(r"(?m)^ *```sh$", again)) == 3, "going back: a second try has not its three blocks")
     need("cp -p ~/.local/share/chezmoi/setup/go-back ~/dotfiles-before/" in text,
          "going back: nothing for a save that ran before there was a program")
     need("worktree remove" not in text and "Remove each worktree" not in text, "going back: it says to remove a worktree")

@@ -45,6 +45,21 @@ def save_block():
     pytest.fail("no changelog page holds the save block", pytrace=False)
 
 
+def try_again_steps():
+    """The shell blocks of "To try again on another day", in the order of the text, with the save block
+    where the text names part 2's first step."""
+    for page in sorted(REPO.glob("CHANGELOG*.md")):
+        parts = page.read_text().split("\nTo try again on another day", 1)
+        if len(parts) == 2:
+            text = parts[1].split("\n## ", 1)[0]
+            steps = [(b.start(), re.sub("(?m)^ {3}", "", b[1]))
+                     for b in re.finditer(r"(?ms)^ {3}```sh\n(.*?)^ {3}```", text)]
+            at = text.find("part 2, step 1")
+            need(len(steps) == 3 and at >= 0, "again: the text has not three blocks and the save between them")
+            return [step for _, step in sorted(steps + [(at, save_block())])]
+    pytest.fail("no changelog page says how to try again", pytrace=False)
+
+
 def script(word, text):
     return ('#!/bin/sh\n# %s\n[ ! -e "$HOME/broken-%s" ] || { echo "%s: broken" >&2; exit 1; }\necho %s >> "$HOME/ran"\n'
             % (text, word, word, word))
@@ -775,6 +790,23 @@ def test_a_layer_without_a_record_goes_back_to_the_commit_of_the_save(make):
          "unrecorded: it does not say which commit it took")
 
 
+def test_a_second_try_of_a_layer_without_a_record_goes_back_too(make):
+    m = make(unrecorded=True)
+    code, out, last = m.go()
+    need(code == 0 and last.startswith("Gone back."), "first time: " + out)
+    gone_back(m)
+    for step in try_again_steps():
+        code, out = m.run(["sh", "-c", step], shims=False)
+        need(code == 0 and "stop and report" not in out, "again: a step of the text failed: " + out)
+        need(step != save_block() or out.rstrip().endswith("saved"), "again: not saved: " + out)
+    # Part 3 once more.
+    m.config("new")
+    m.apply()
+    code, out, last = m.go()
+    need(code == 0 and last.startswith("Gone back."), "second time: " + out)
+    gone_back(m)
+
+
 def test_a_commit_that_apply_status_names_wins(make):
     m = make()
     (m.keep / "overlay-head").write_text(m.head(m.over, "main"))
@@ -939,6 +971,7 @@ def test_a_finished_way_back_is_not_called_so_after_the_sources_moved(make):
     m.git(m.base, "switch", "-q", "main")
     code, out, last = m.go()
     need(code != 0 and "have moved since" in last and m.branch(m.base) == "main", "moved since: " + out)
+    need(last.startswith("Stop, change nothing more, and report.") and "save again" not in out, "moved since: " + out)
 
 
 @pytest.mark.parametrize("sig", ["TERM", "HUP"])
