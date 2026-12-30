@@ -97,6 +97,16 @@ assert_has "a Typst // comment is linted" "[plan-identifier] doc.typ:1" "$typ"
 assert_lacks "a Typst # line is code, not a comment" "doc.typ:2" "$typ"
 assert_has "a .gitignore comment is linted" "[plan-identifier] .gitignore:1" "$typ"
 
+# This repository's own Brewfile, at its place: a run over the whole tree finds a fault planted in it.
+list="${SOURCE_DIR}dot_homebrew/Brewfile"
+mkdir -p "$(dirname "$list")"
+cp "$here/../$list" "$list"; git add -A
+assert_lacks "the Brewfile as it is has no finding" "$list" "$(python3 "$lint" 2>&1 || true)"
+echo '# Task 5 added this' >> "$list"
+assert_has "a comment of the Brewfile is linted at its place" "[plan-identifier] $list:$(wc -l < "$list" | tr -d ' ')" \
+  "$(python3 "$lint" 2>&1 || true)"
+git rm -qf "$list"
+
 assert_has "program-marker fires on a bare record id" "[program-marker] planted.py:3" "$out"
 assert_has "program-marker fires on a bare private tree name" "private/tree" "$out"
 assert_has "plan-identifier fires on a task number" "\`Task 8\`" "$out"

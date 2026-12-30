@@ -427,6 +427,18 @@ if (cd "$r" && python3 "$lint" >/dev/null 2>&1); then ok "line-ref alone exits 0
 printf 'frozen: docs/\n' > "$r/.doc-lint"
 assert_lacks "a frozen file's file:line is not reported" "[line-ref]" "$(run "$r")"
 
+# The Brewfile at its place below the source folder: a cited line of it, and a link that still leads to
+# the checkout's top.
+r=$(repo brewfile)
+list="${SOURCE_DIR}dot_homebrew/Brewfile"
+put "$r" "See \`$list:12\`."
+assert_has "a cited line of the Brewfile is reported" "[line-ref]" "$(run "$r")"
+mkdir -p "$r/$(dirname "$list")"; cp "$here/../$list" "$r/$list"
+put "$r" "See [the list](../$list) and [the old one](../Brewfile)."
+out=$(run "$r")
+assert_has "a link to the Brewfile's old place is reported" "link \`../Brewfile\`" "$out"
+assert_lacks "a link to the Brewfile's place is not reported" "link \`../$list\`" "$out"
+
 # A plain run prints one line for each file, with its count; --list-line-refs prints each finding.
 r=$(repo lineref-count)
 printf '%s\n' 'See `a.py:1`.' > "$r/docs/one.md"
