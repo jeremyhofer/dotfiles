@@ -505,6 +505,38 @@ def test_a_name_that_leads_nowhere_is_found(tmp_path, line, wrong):
     assert bool(lost) == wrong and bare == {}, (lost, bare)
 
 
+# Who types the place of a checkout of this source: {file: why}. A program of the repository finds its files
+# from its own place, and an installed tool asks chezmoi, so that neither goes on in silence on a wrong path.
+PLACED = {
+    "setup/bootstrap-mac.sh": "asks if chezmoi's own default place holds a clone, and pulls it; it opens no file there",
+    source_path("private_dot_local/bin/executable_hook-doctor"): "names the checkout's top alone, for git",
+    source_path("private_dot_local/bin/executable_sandbox-route-scan"): "names the checkout's top alone, for a walk",
+    "overlay-skeleton/dot_dotlocal/Brewfile.role.example": "a comment that gives a command",
+    "overlay-skeleton/opt-in/dot-githooks-pre-commit.example": "BASE_SRC names another; it opens setup/, at the top",
+}
+
+
+def placed(top):
+    """The files of TOP that type the place of a checkout, tests and pages aside. Git lists them, so a dot
+    folder such as .githooks/ is read like any other."""
+    return {rel for rel in listed(top)
+            if not rel.startswith("tests/") and not rel.endswith((".md", ".md.tmpl")) and (top / rel).is_file()
+            and re.search(r"share/chezmoi(?![\w-])", (top / rel).read_text(errors="replace"))}
+
+
+def test_no_other_program_types_the_place_of_a_checkout():
+    assert placed(ROOT) == set(PLACED)
+
+
+@pytest.mark.parametrize("name", ["setup/x", ".githooks/x", source_path("run_after_x.sh"), source_path("private_dot_local/bin/executable_x")])
+def test_a_typed_checkout_is_found_in_any_folder(tmp_path, name):
+    git(tmp_path, "init", "-q")
+    (tmp_path / name).parent.mkdir(parents=True)
+    (tmp_path / name).write_text('cat "$HOME/.local/share/chezmoi/setup/y" "$HOME/.local/share/chezmoi-overlay/z"\n')
+    (tmp_path / "other").write_text("~/.local/share/chezmoi-overlay\n")
+    assert placed(tmp_path) == {name}
+
+
 def test_each_exclusion_of_the_spelling_check_names_a_tracked_file():
     lines = [x.split(":", 1)[1].strip() for x in (ROOT / ".us-spelling-lint").read_text().splitlines()
              if x.startswith("exclude:")]

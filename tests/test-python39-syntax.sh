@@ -22,6 +22,7 @@ set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
+SCRIPTS_DIR=$(python3 "$(dirname "$0")/source_dir.py" scripts)
 command -v python3 >/dev/null 2>&1 || { echo "test: python3 is required" >&2; exit 1; }
 lint=$here/${SOURCE_DIR}private_dot_local/bin/executable_python39-lint
 
@@ -37,7 +38,7 @@ if [ -n "${PY39_FILES:-}" ]; then
 else
   # Both shebangs: a tool that must not resolve python3 through PATH names /usr/bin/python3.
   # Each `case` pattern below opens with "(": bash 3.2, the Mac's sh, else ends $( ) at its ")".
-  files=$(find "$here"/${SOURCE_DIR}dot_* "$here"/${SOURCE_DIR}private_* -name __pycache__ -prune -o -type f ! -name '*.tmpl' -print 2>/dev/null |
+  files=$(find "$here"/${SOURCE_DIR}dot_* "$here"/${SOURCE_DIR}private_* "$here"/${SCRIPTS_DIR} -name __pycache__ -prune -o -type f ! -name '*.tmpl' -print 2>/dev/null |
     while IFS= read -r f; do
       first=$(head -n 1 "$f" 2>/dev/null | LC_ALL=C tr -d '\000')
       case $first in

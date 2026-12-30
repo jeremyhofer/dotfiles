@@ -188,7 +188,7 @@ env test-entry-runs-nothing.py  ZSHRC_SUITE_OMZ_FILE
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh home/private_dot_local/bin/**
-tree test-python39-syntax.sh    home/dot_* home/dot_*/** home/private_*/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
+tree test-python39-syntax.sh    home/dot_* home/dot_*/** home/private_*/** home/.chezmoiscripts/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
 tree test-portability-lint.sh   home/private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map tests/fixtures/leak-guard/grep-skips-invalid-utf8 tests/fixtures/fleet-readout/*.svg
 tree test-tooling-inventory.sh  home/private_dot_local/bin/**
 tree test-repo-hygiene.sh       **
