@@ -6,7 +6,11 @@
 # It takes the checkout's top, which is workingTree: sourceDir is a folder below it once a .chezmoiroot
 # names one. The pattern has the source files in both places, `home/` being that folder. Where yours has
 # another name, put it there: the gate refuses each commit while the pattern matches nothing in it.
+# It needs no file of this layer, so it may run before they are written. Without a .git it ends with an
+# error: a wrong place would leave the layer with no gate, and nothing would say so.
 set -eu
+top="{{ .chezmoi.workingTree }}"
+[ -d "$top/.git" ] || { echo "install-test-gate: $top has no .git folder, so no gate was installed" >&2; exit 1; }
 command -v install-test-gate >/dev/null 2>&1 || { echo "install-test-gate: not on PATH -- apply the base first" >&2; exit 1; }
-install-test-gate "{{ .chezmoi.workingTree }}" --label "private layer" --skip-var SKIP_LAYER_TESTS \
+install-test-gate "$top" --label "private layer" --skip-var SKIP_LAYER_TESTS \
   --paths '^(home/|private_dot_local/|dot_dotlocal/|dot_claude/|tests/)'

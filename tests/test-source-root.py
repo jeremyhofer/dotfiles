@@ -369,5 +369,117 @@ def test_without_git_the_installer_ends_with_an_error(tmp_path, tree):
     assert done.returncode != 0 and "no .git" in done.stderr, done.stdout
 
 
+@needs_chezmoi
+@pytest.mark.parametrize("there", [True, False], ids=["git", "no-git"])
+def test_the_starter_kits_hook_script_ends_with_an_error_without_git(tmp_path, there):
+    """A new layer copies this script. It hands the checkout's top to install-test-gate."""
+    layer = tmp_path / "layer"
+    (layer / "home").mkdir(parents=True)
+    (layer / ".chezmoiroot").write_text("home\n")
+    if there:
+        git(layer, "init", "-q")
+    kit = ROOT / "overlay-skeleton/opt-in/run_onchange_install-test-gate.sh.tmpl.example"
+    made = chezmoi(tmp_path, layer, {}, "execute-template", "--file", str(kit))
+    assert made.returncode == 0, made.stderr
+    tool = tmp_path / "bin" / "install-test-gate"
+    tool.write_text(f'#!/bin/sh\nprintf "%s" "$1" > "{tmp_path}/given"\n')
+    tool.chmod(0o755)
+    done = subprocess.run([shutil.which("sh"), "-c", made.stdout], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, env={"HOME": str(tmp_path / "home"), "PATH": f"{tmp_path}/bin:/usr/bin:/bin"})
+    if there:
+        assert done.returncode == 0 and (tmp_path / "given").read_text() == str(layer), done.stderr
+    else:
+        assert done.returncode != 0 and f"{layer} has no .git" in done.stderr and not (tmp_path / "given").exists()
+
+
+# --- what a script or a template takes from the checkout -----------------------------------------
+
+@needs_chezmoi
+@pytest.mark.parametrize("found", ["runs", "missing", "not-executable"])
+def test_an_apply_on_macos_stops_where_the_check_for_required_tools_is_missing(tmp_path, found):
+    top = tmp_path / "top"
+    (top / SOURCE_DIR).mkdir(parents=True)
+    (top / ".chezmoiroot").write_text(SOURCE_DIR)
+    checker = top / "setup" / "check-required-brew-tools"
+    if found != "missing":
+        checker.parent.mkdir()
+        checker.write_text("#!/bin/sh\necho checked\n")
+        checker.chmod(0o755 if found == "runs" else 0o644)
+    script = ROOT / source_path("run_before_check-required-brew-tools.sh.tmpl")
+    made = chezmoi(tmp_path, top, {}, "execute-template", "--file", str(script), system="darwin")
+    assert made.returncode == 0, made.stderr
+    done = subprocess.run([shutil.which("sh"), "-c", made.stdout], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if found == "runs":
+        assert (done.returncode, done.stdout) == (0, "checked\n"), done.stderr
+    else:
+        assert done.returncode != 0 and str(checker) in done.stderr and "skipping" not in done.stderr, done.stderr
+
+
+# Uses of the checkout's top, or of the source folder, with no path after them: {file: how many}.
+BARE = {
+    source_path("run_onchange_after_install-git-hooks.sh.tmpl"): 1,
+    source_path("run_onchange_after_trust-mise-configs.sh.tmpl"): 1,
+    source_path("dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl"): 1,
+    source_path("private_Library/LaunchAgents/local.dotfiles.nightly-audit.plist.tmpl"): 1,
+    source_path("private_dot_local/bin/executable_install-test-gate"): 4,      # its help, and the text of a refusal
+}
+PLACE = r"\.chezmoi\.(workingTree|sourceDir)\b"
+NAMED = (re.compile(r"\{\{-?\s*" + PLACE + r"\s*-?\}\}/([\w./-]+)"), re.compile(r"joinPath\s+" + PLACE + r'\s+"([^"]+)"'),
+         re.compile(r'printf\s+"%s/([^"]+)"\s+' + PLACE))
+
+
+def taken(top):
+    """([each path that a file below the source folder of TOP takes from the checkout and that isn't there],
+    {file: its uses of either place with no path that is known here})."""
+    lost, bare = [], {}
+    for rel in listed(top):
+        path = top / rel
+        if not rel.startswith(SOURCE_DIR + "/") or path.is_symlink() or not path.is_file():
+            continue
+        text = path.read_text(errors="replace")
+        named = [m.groups() for form in NAMED for m in form.finditer(text)]
+        for a, b in named:
+            place, name = (a, b) if a in ("workingTree", "sourceDir") else (b, a)
+            if not (top / ("" if place == "workingTree" else SOURCE_DIR) / name).exists():
+                lost.append(f"{rel}: {name} below {place}")
+        left = len(re.findall(PLACE, text)) - len(named)
+        if left:
+            bare[rel] = left
+    return lost, bare
+
+
+def test_what_a_script_takes_from_the_checkout_is_there():
+    """Most of these stand behind a test for the file, so a wrong one says nothing: mise.toml's hash would
+    read "none", and a check would never run."""
+    lost, bare = taken(ROOT)
+    assert not lost, f"a name that leads nowhere: {lost}. The checkout's top is workingTree; sourceDir is {SOURCE_DIR}/"
+    assert bare == BARE, "give each use of the checkout's top, or of the source folder, its path, or count it in BARE"
+
+
+@pytest.mark.parametrize("line, wrong", [
+    ('sh "{{ .chezmoi.sourceDir }}/setup/x"', True), ('sh "{{ .chezmoi.workingTree }}/setup/x"', False),
+    ('{{ if stat (joinPath .chezmoi.sourceDir "mise.toml") }}', True), ('{{ joinPath .chezmoi.workingTree "mise.toml" }}', False),
+    ('{{ printf "%s/setup/x" .chezmoi.sourceDir }}', True), ('{{ joinPath .chezmoi.sourceDir "dot_x" }}', False)])
+def test_a_name_that_leads_nowhere_is_found(tmp_path, line, wrong):
+    git(tmp_path, "init", "-q")
+    script = tmp_path / source_path("run_after_x.sh.tmpl")
+    for path in (script, tmp_path / "setup/x", tmp_path / "mise.toml", tmp_path / source_path("dot_x")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(line)
+    script.write_text(line)
+    for path in ("setup/x", "mise.toml"):
+        (tmp_path / path).write_text("")
+    (tmp_path / source_path("dot_x")).write_text("")
+    lost, bare = taken(tmp_path)
+    assert bool(lost) == wrong and bare == {}, (lost, bare)
+
+
+def test_each_exclusion_of_the_spelling_check_names_a_tracked_file():
+    lines = [x.split(":", 1)[1].strip() for x in (ROOT / ".us-spelling-lint").read_text().splitlines()
+             if x.startswith("exclude:")]
+    tracked = listed(ROOT)
+    assert lines and not [x for x in lines if not any(p.startswith(x) for p in tracked)]
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))

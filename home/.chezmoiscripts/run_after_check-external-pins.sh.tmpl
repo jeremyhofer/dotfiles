@@ -2,8 +2,11 @@
 # Say, on every apply, which pinned third-party archive has a newer version (setup/external-pins).
 # The pins in .chezmoidata.yaml never move by themselves, so this line is what shows that one is behind:
 # a skill's release at once, and a commit when it is 30 days or more newer than the pinned one.
-# It writes nothing, waits a few seconds at most, and never fails the apply.
+# It writes nothing, waits a few seconds at most, and never fails the apply for what it finds. A missing
+# program does: the name below would be wrong, and no apply would check a pin again.
+checker="{{ .chezmoi.workingTree }}/setup/external-pins"
+[ -f "$checker" ] || { echo "external-pins: no program at $checker, so no pin was checked" >&2; exit 1; }
 # The system's Python by its full path: a `python3` on PATH may be a version manager's shim.
 [ -x /usr/bin/python3 ] || { echo "external-pins: not checked, /usr/bin/python3 is not installed"; exit 0; }
-/usr/bin/python3 -I "{{ .chezmoi.workingTree }}/setup/external-pins" check 2>&1 || echo "external-pins: not checked (see above)"
+/usr/bin/python3 -I "$checker" check 2>&1 || echo "external-pins: not checked (see above)"
 exit 0

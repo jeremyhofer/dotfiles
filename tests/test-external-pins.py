@@ -744,9 +744,12 @@ def test_the_tool_refuses_a_release_that_is_no_short_version(tool, server, capsy
     ("#!/bin/sh\necho broken >&2\nexit 3\n", "broken\nexternal-pins: not checked (see above)"),
     (None, "external-pins: not checked, /usr/bin/python3 is not installed"),
 ])
-def test_the_apply_shows_the_check_and_never_fails_for_it(tmp_path, program, says):
+def test_the_apply_shows_the_check_and_never_fails_for_what_it_says(tmp_path, program, says):
     done = Home(tmp_path).chezmoi("execute-template", stdin=SCRIPT.read_text())
     assert done.returncode == 0 and str(tmp_path / "source" / "setup") in done.stdout, done.stderr
+    checker = tmp_path / "source" / "setup" / "external-pins"
+    checker.parent.mkdir(exist_ok=True)
+    checker.touch()
     bin_folder = tmp_path / "bin"
     bin_folder.mkdir()
     if program:
@@ -758,6 +761,16 @@ def test_the_apply_shows_the_check_and_never_fails_for_it(tmp_path, program, say
     ran = subprocess.run([shutil.which("sh"), "-c", done.stdout.replace("/usr/bin/python3", system)],
                          env={"PATH": str(bin_folder)}, capture_output=True, text=True, timeout=60)
     assert (ran.returncode, ran.stdout.strip()) == (0, says.replace("/usr/bin/python3", system)), ran.stderr
+
+
+@needs_chezmoi
+def test_an_apply_whose_checkout_lacks_the_program_ends_with_an_error(tmp_path):
+    """The script names a file at the checkout's top. Where that name is wrong, no pin is ever checked."""
+    done = Home(tmp_path).chezmoi("execute-template", stdin=SCRIPT.read_text())
+    ran = subprocess.run([shutil.which("sh"), "-c", done.stdout], env={"PATH": "/usr/bin:/bin"},
+                         capture_output=True, text=True, timeout=60)
+    missing = tmp_path / "source" / "setup" / "external-pins"
+    assert ran.returncode == 1 and f"no program at {missing}" in ran.stderr, ran.stdout
 
 
 if __name__ == "__main__":
