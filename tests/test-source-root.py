@@ -126,21 +126,52 @@ LINKS = {source_path("dot_claude/skills").removeprefix(SOURCE_DIR + "/") + "/" +
     "tuicr-code-review", "writing-zsh-commands")}
 
 
+# A name that chezmoi reads as a source name, of a file or a folder: one of its attribute prefixes, a name
+# of its own, or a template's ending. tests/test-source-paths.py knows most of the prefixes too (LANDS).
+FORM = re.compile(r"(?:after|before|create|dot|empty|encrypted|exact|executable|external|literal|modify|once|onchange|"
+                  r"private|readonly|remove|run|symlink)_.+|\.chezmoi.*|.+\.(?:tmpl|literal)")
+# What has such a name and is not this source's own: {path, or folder with a slash: why}.
+NOT_OURS = {
+    ".chezmoiroot": "chezmoi reads it at the checkout's top, and nowhere else",
+    "overlay-skeleton/": "the files of a new private layer, which scaffold-overlay copies into another checkout",
+}
+
+
 def misplaced(top):
-    """The tracked, and the untracked but not ignored, files of the checkout TOP that belong below the
-    source folder, or that no list knows."""
-    return [p for p in listed(top)
-            if p.split("/")[0] not in TOP and not re.fullmatch(r"CHANGELOG-\d{4}-\d\d\.md", p)
-            and not (p in LINKS and (top / p).is_symlink()) and os.path.lexists(top / p) and not placeholder(top, p)]
+    """The tracked, and the untracked but not ignored, files of the checkout TOP that sit outside the source
+    folder and have a name that chezmoi reads, at any depth, or whose first part no list knows."""
+    found = []
+    for path in listed(top):
+        first = path.split("/")[0]
+        if first == SOURCE_DIR or not os.path.lexists(top / path) or placeholder(top, path):
+            continue
+        if path in LINKS and (top / path).is_symlink():
+            continue
+        named = any(map(FORM.fullmatch, path.split("/"))) and not any(
+            path == own or own.endswith("/") and path.startswith(own) for own in NOT_OURS)
+        if named or first not in TOP and not re.fullmatch(r"CHANGELOG-\d{4}-\d\d\.md", path):
+            found.append(path)
+    return found
 
 
 def test_nothing_to_deploy_is_left_outside_the_source_folder():
     found = misplaced(ROOT)
     assert not found, (f"{found}: chezmoi reads only {SOURCE_DIR}/. Move a file to deploy there; the name of a "
-                       "new file or folder of the repository's own joins TOP.")
+                       "new file or folder of the repository's own joins TOP. One in chezmoi's form that is not "
+                       "this source's own joins NOT_OURS, with the reason.")
 
 
-@pytest.mark.parametrize("stray", ["dot_new", "run_after_new.sh", "private_dot_new/bin/x", "new/dot_x",
+def test_no_excuse_is_left_over():
+    files = listed(ROOT)
+    for own in NOT_OURS:
+        assert any((p == own or own.endswith("/") and p.startswith(own)) and any(map(FORM.fullmatch, p.split("/")))
+                   for p in files), f"NOT_OURS names {own}, which holds no such file any more: drop it"
+
+
+@pytest.mark.parametrize("stray", ["dot_new", "run_after_new.sh", "private_dot_new/bin/x", "new/dot_x", "new/plain",
+                                   "docs/dot_x", "setup/executable_x", "tests/new/private_x/y", "tools/x.tmpl",
+                                   "docs/.chezmoiignore", ".chezmoidata/x.toml", "setup/.chezmoiroot", "tests/external_x/y",
+                                   "setup/literal_x", "tools/x.literal", ".githooks/encrypted_x", "loops/readonly_x",
                                    *(f"{Path(sorted(LINKS)[0]).parent}/{name}" for name in ("seventh", "overlay-doctor"))])
 def test_a_file_left_outside_the_source_folder_is_refused(tmp_path, stray):
     git(tmp_path, "init", "-q")

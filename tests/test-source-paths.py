@@ -36,9 +36,10 @@ ROOT = Path(__file__).resolve().parent.parent
 # has no source_dir.py beside it.
 OWN = ("test-source-paths.py", "source_dir.py", "apply-suites.py")
 # A name that chezmoi reads as a source entry at the top of its folder. .chezmoiroot stays at the top
-# of the checkout, so it is not one.
+# of the checkout, so it is not one. `executable_` is left out: a suite adds such a name to a variable that
+# holds the tools' folder, and no entry at the top of the source has it.
 LANDS = re.compile(r"(?!\.chezmoiroot\b)(?:(?:dot|private|run|symlink|modify|create|exact|readonly|encrypted|empty|"
-                   r"remove)_|\.chezmoi)[^/]*")
+                   r"remove|external|literal)_|\.chezmoi)[^/]*")
 
 
 def lands(path):
