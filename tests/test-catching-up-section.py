@@ -43,9 +43,16 @@ def section():
     pytest.fail("no changelog page holds the section", pytrace=False)
 
 
-def block(mark):
+def move_entry():
+    """The entry of the move into home/, which stands above the section."""
+    text = (REPO / "CHANGELOG.md").read_text()
+    return text.split("all that chezmoi reads moves into `home/`, a Mac", 1)[1].split("\n## ", 1)[0]
+
+
+def block(mark, text=None):
     """The one shell block that holds MARK, without its list indent."""
-    found = [re.sub("(?m)^" + i, "", b) for i, b in re.findall(r"(?ms)^( {3}| {5})```sh\n(.*?)^\1```", section()) if mark in b]
+    text = section() if text is None else text
+    found = [re.sub("(?m)^" + i, "", b) for i, b in re.findall(r"(?ms)^( {3}| {5})```sh\n(.*?)^\1```", text) if mark in b]
     need(found, "no block holds: " + mark)
     return found[-1]
 
@@ -69,14 +76,15 @@ class Home:
         for name, files in (("chezmoi", base), ("chezmoi-overlay", overlay)):
             self.tool(name, "exit 1" if files is None else "printf '%s\\n' " + " ".join("'%s'" % f for f in files))
 
-    def run(self, text, shell="zsh"):
-        """(exit code, output). `keep` is set as an earlier block of the same terminal sets it."""
+    def run(self, text, shell="zsh", keep=True):
+        """(exit code, output). `keep` is set as an earlier block of the same terminal sets it, unless
+        KEEP is false, as in a new terminal."""
         exe = shutil.which(shell)
         need(exe, shell + " is not installed")
         env = {"HOME": str(self.root), "PATH": "%s:%s" % (self.tools, os.environ["PATH"]),
                "TMPDIR": str(self.root.parent), "TMPPREFIX": str(self.root.parent / "zsh")}
         args = [exe, "-f", "-c"] if shell == "zsh" else [exe, "-c"]
-        done = subprocess.run([*args, "keep=~/dotfiles-before\n" + text], env=env, cwd=self.root, capture_output=True,
+        done = subprocess.run([*args, ("keep=~/dotfiles-before\n" if keep else "") + text], env=env, cwd=self.root, capture_output=True,
                               text=True, timeout=120)
         return done.returncode, done.stdout + done.stderr
 
@@ -177,6 +185,7 @@ def test_the_first_look_names_what_the_newer_entries_ask_about(home):
         home.put(".local/share/chezmoi/home/" + name, "HIDDEN")
     for name in ("home/bare/in", "home/__pycache__/bare", "docs/bare"):
         (base / name).mkdir(parents=True)
+    home.put(".local/share/chezmoi/home/cached/deep/__pycache__/x.pyc", "HIDDEN")
     home.put(".local/share/chezmoi/other.log", "HIDDEN")
     home.put(".homebrew/Brewfile", "HIDDEN")
     home.put(".Brewfile", "HIDDEN")
@@ -197,7 +206,7 @@ def test_the_first_look_names_what_the_newer_entries_ask_about(home):
     for n, what in ((11, "/home/.chezmoiexternal.toml"), (12, "exec hook-launcher"), (13, "fleet-decl canonicals"),
                     (14, 'exec "$py" "$tool"'), (15, "/.config/dotfiles/alert"), (16, "chezmoi-overlay --no-pager apply")):
         need(what in under(out, n), "look: heading %d misses its find" % n)
-    need(sorted(under(out, 18).split("\n")[:-1]) == ["home/a b", "home/bare/in/", "home/new", "home/old.log"],
+    need(sorted(under(out, 18).split("\n")[:-1]) == ["home/a b", "home/bare/", "home/cached/", "home/new", "home/old.log"],
          "look: the wrong files and folders that would land by mistake")
     need(under(out, 19).split("\n")[:2] == ["~/.homebrew/Brewfile", "~/.Brewfile"], "look: Homebrew's own lists are missing")
     need(re.findall(r"layer src/([^:]*):", under(out, 20)) == ["bin/brews"], "look: the wrong old places")
@@ -261,25 +270,89 @@ def test_the_doctor_before_the_apply_says_its_exit_status(home):
     need("exit 1" in out, "doctor: a layer that lacks a file did not show its exit status")
 
 
-@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
-def test_a_stray_file_or_empty_folder_of_the_checkout_is_moved_out_and_no_other(home, shell):
+def checkout_with_strays(home):
+    """A base checkout with one tracked file, ignored caches, and strays of every awkward kind."""
     base = home.root / ".local/share/chezmoi"
     subprocess.run(["git", "init", "-q", str(base)], check=True)
-    for name in ("home/dot_x", "home/a b/n\u00e9w.log", "home/__pycache__/x.pyc", "other.log"):
+    for name in ("home/dot_x", "home/d/tracked", "home/__pycache__/x.pyc", "home/d/__pycache__/y.pyc", "other.log"):
         home.put(".local/share/chezmoi/" + name, name)
     home.put(".local/share/chezmoi/.gitignore", "*.log\n")
-    subprocess.run(["git", "-C", str(base), "add", "home/dot_x"], check=True)
-    for name in ("home/b c/d/e", "docs/bare"):
+    subprocess.run(["git", "-C", str(base), "add", "-f", "home/dot_x", "home/d/tracked"], check=True)
+    return base
+
+
+# Each stray file, each stray folder that holds no file, and what stays.
+STRAY_FILES = ("home/a b/n\u00e9w.log", "home/d/-dash", "home/d/{}", "home/d/*", "home/-d/in.log", "home/{}/x",
+               "home/*/y", "home/d/link")
+BARE = ("home/b c/d/e", "home/cached/__pycache__", "home/cached2/deep/__pycache__", "home/d/{} empty", "home/-e",
+        "home/*e/in")
+STAYS = ("home/dot_x", "home/d/tracked", "home/__pycache__/x.pyc", "home/d/__pycache__/y.pyc", "docs/bare", "other.log")
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+def test_a_stray_file_or_folder_of_the_checkout_is_moved_out_and_no_other(home, shell):
+    base = checkout_with_strays(home)
+    for name in STRAY_FILES[:-1]:
+        home.put(".local/share/chezmoi/" + name, name)
+    (base / "home/d/link").symlink_to("../dot_x")
+    for name in BARE:
         (base / name).mkdir(parents=True)
+    for name in ("home/cached/__pycache__/x.pyc", "home/cached2/deep/__pycache__/x.pyc"):
+        home.put(".local/share/chezmoi/" + name, name)
+    (base / "docs/bare").mkdir(parents=True)
+    (home.root / "dotfiles-before").mkdir()
     text = block("dotfiles-before/stray")
+
+    def kept(name):
+        return [p for p in home.root.glob("dotfiles-before/stray.*/**/*") if str(p).endswith("/" + name)]
+
     for _ in range(2):
         code, out = home.run(text, shell)
         need(code == 0 and out.rstrip().endswith("no stray file is left"), "stray: it did not print its last line")
-    need(home.read("dotfiles-before/stray/home/a b/n\u00e9w.log"), "stray: the file was not kept")
-    for name, there in (("home/a b/n\u00e9w.log", False), ("home/a b", False), ("home/b c", False),
-                        ("home/dot_x", True), ("home/__pycache__/x.pyc", True), ("docs/bare", True), ("other.log", True)):
-        need((base / name).exists() == there, "stray: wrong place for " + name)
-    need((home.root / "dotfiles-before/stray/home/b c/d/e").is_dir(), "stray: the empty folder was not kept")
+    for name in STRAY_FILES + BARE:
+        need(not (base / name).exists() and len(kept(name)) == 1, "stray: not moved and kept once: " + name)
+    for name in ("home/a b", "home/b c", "home/cached", "home/cached2", "home/-d", "home/{}", "home/*", "home/*e"):
+        need(not (base / name).exists(), "stray: the folder is left: " + name)
+    for name in STAYS:
+        need((base / name).exists(), "stray: moved, though it belongs: " + name)
+    # A second stray of the same name replaces nothing.
+    home.put(".local/share/chezmoi/home/d/-dash", "second")
+    home.put(".local/share/chezmoi/home/b c/d/e/f", "second")
+    code, out = home.run(text, shell)
+    need(code == 0 and out.rstrip().endswith("no stray file is left"), "stray: the second time, no last line")
+    need(sorted(p.read_text() for p in kept("home/d/-dash")) == ["home/d/-dash", "second"], "stray: a copy was replaced")
+
+
+def test_the_stray_block_says_nothing_is_left_only_where_that_is_so(home):
+    (home.root / "dotfiles-before").mkdir()
+    text = block("dotfiles-before/stray")
+    _code, out = home.run(text)
+    need("no stray file is left" not in out, "stray: the last line, with no checkout")
+    base = checkout_with_strays(home)
+    (base / "home/bare").mkdir()
+    # A folder that cannot be moved, with no stray file beside it.
+    home.tool("mv", "exit 1")
+    _code, out = home.run(text)
+    need((base / "home/bare").is_dir() and "no stray file is left" not in out, "stray: the last line, with a folder left")
+
+
+def test_the_entry_of_the_move_finds_a_stray_file_and_an_empty_folder(home):
+    base = checkout_with_strays(home)
+    home.put(".local/share/chezmoi/home/new.log", "x")
+    home.put(".local/share/chezmoi/home/cached/__pycache__/x.pyc", "x")
+    (base / "home/bare/in").mkdir(parents=True)
+    code, out = home.run(block("ls-files --others -- home", move_entry()))
+    named = {line for line in out.splitlines() if "__pycache__" not in line}
+    need(code == 0 and named == {"home/new.log", "home/bare", "home/cached"}, "entry: the wrong files and folders")
+
+
+def test_the_entry_of_the_move_installs_from_the_list_in_the_checkout(home):
+    top = home.root / "top"
+    home.put("top/home/dot_homebrew/Brewfile", "x")
+    home.tool("chezmoi", 'echo "%s"' % top)
+    home.tool("brew", '[ "$1 $2" = "bundle --file" ] && [ -f "$3" ] && echo installed')
+    code, out = home.run(block("rev-parse --show-toplevel) && brew bundle", move_entry()))
+    need(code == 0 and out.strip() == "installed", "entry: the command names no list that is there")
 
 
 def test_a_command_of_the_users_own_takes_the_check_from_the_checkouts_top():
@@ -380,31 +453,34 @@ SCRIPTS_OF = {
 
 
 class Base:
-    """The real chezmoi on a made-up checkout, home and record. Each script writes its name down."""
+    """The real chezmoi on a made-up checkout, home and record. Each script writes its name down, and fails
+    where the home holds `broken-<name>`. NAME is `chezmoi` for the base, `chezmoi-overlay` for a layer."""
 
-    def __init__(self, home):
+    def __init__(self, home, name="chezmoi"):
         exe = shutil.which("chezmoi")
         if not exe:
             pytest.skip("chezmoi not installed")
-        self.home, self.top = home, home.root / ".local/share/chezmoi"
+        self.home, self.name, self.top = home, name, home.root / ".local/share" / name
         home.put("empty.toml")
-        home.tool("chezmoi", 'exec "%s" --config "$HOME/empty.toml" --source "$HOME/.local/share/chezmoi" --destination "$HOME" '
-                  '--persistent-state "$HOME/record.db" --cache "$HOME/cache" --no-tty "$@"' % exe)
+        home.tool(name, 'exec "%s" --config "$HOME/empty.toml" --source "$HOME/.local/share/%s" --destination "$HOME" '
+                  '--persistent-state "$HOME/%s.db" --cache "$HOME/cache-%s" --no-tty "$@"' % (exe, name, name, name))
 
     def checkout(self, version, moved=False):
         if self.top.exists():
             shutil.rmtree(self.top)
-        folder = ".local/share/chezmoi/" + ("home/" if moved else "")
+        top = ".local/share/%s/" % self.name
+        folder = top + ("home/" if moved else "")
         if moved:
-            self.home.put(".local/share/chezmoi/.chezmoiroot", "home\n")
+            self.home.put(top + ".chezmoiroot", "home\n")
         self.home.put(folder + "dot_file", version)
+        self.home.put(folder + "zz_file", version)
         for name, text in SCRIPTS_OF[version].items():
             word = name.rpartition("_")[2].removesuffix(".sh")
             self.home.put(folder + (".chezmoiscripts/" if moved else "") + name,
-                          '#!/bin/sh\n# %s\necho %s >> "$HOME/ran"\n' % (text, word))
+                          '#!/bin/sh\n# %s\n[ ! -e "$HOME/broken-%s" ] || exit 1\necho %s >> "$HOME/ran"\n' % (text, word, word))
 
     def ask(self, *args):
-        code, out = self.home.run("chezmoi " + " ".join(args), "sh")
+        code, out = self.home.run(self.name + " " + " ".join(args), "sh")
         need(code == 0, "record: chezmoi failed: " + args[0])
         return out
 
@@ -462,6 +538,101 @@ def test_a_record_that_cannot_be_read_or_changed_does_not_print_forgotten(base):
         base.home.put(".local/bin/chezmoi", real.replace("#!/bin/sh\n", '#!/bin/sh\n[ "$2" = %s ] && exit 1\n' % word))
         code, out = base.home.run(text)
         need(code != 0 and "forgotten" not in out, "scripts: a failing %s still printed forgotten" % word)
+
+
+def test_a_delete_that_fails_before_the_last_does_not_print_forgotten(base):
+    text = block("--bucket=entryState")
+    real = base.home.read(".local/bin/chezmoi")
+    base.home.put(".local/bin/chezmoi", real.replace(
+        "#!/bin/sh\n", '#!/bin/sh\nif [ "$2" = delete ] && mkdir "$HOME/failed-once" 2>/dev/null; then exit 1; fi\n'))
+    code, out = base.home.run(text)
+    need(code != 0 and "forgotten" not in out, "scripts: one failed delete still printed forgotten")
+    code, out = base.home.run(text)
+    need(code == 0 and out.strip() == "forgotten", "scripts: run again, the block did not print forgotten")
+
+
+def test_the_block_runs_again_in_a_new_terminal_and_once_jq_is_there(base):
+    text = block("--bucket=entryState")
+    code, out = base.home.run(text, keep=False)
+    need("forgotten" not in out, "scripts: with no keep, it printed forgotten")
+    typed = re.search(r"In a new terminal, type `(keep=[^`]+)`", section())
+    need(typed, "scripts: nothing says what a new terminal needs")
+    base.home.tool("jq", "exit 127")
+    code, out = base.home.run(typed.group(1) + "\n" + text, keep=False)
+    need("forgotten" not in out, "scripts: with no jq, it printed forgotten")
+    need("`brew install jq`" in section(), "scripts: nothing says what to do without jq")
+    (base.home.tools / "jq").unlink()
+    code, out = base.home.run(typed.group(1) + "\n" + text, keep=False)
+    need(code == 0 and out.strip() == "forgotten", "scripts: the advice did not lead to forgotten")
+
+
+@pytest.mark.parametrize("broken", ["changed", "renamed"])
+def test_a_script_that_fails_leaves_the_rest_to_keep_going(base, broken):
+    base.apply("new")
+    base.checkout("old")
+    base.ask("state", "delete-bucket", "--bucket=entryState")
+    base.home.put("ran")
+    base.home.put("broken-" + broken)
+    code, _out = base.home.run("chezmoi apply --force", "sh")
+    need(code != 0, "scripts: the apply with a failing script did not stop")
+    need("chezmoi apply --keep-going" in section(), "scripts: nothing says what to do when a script fails")
+    code, _out = base.home.run("chezmoi apply --keep-going --force", "sh")
+    need(code != 0, "scripts: keep-going hid the failure")
+    need(set(base.home.read("ran").split()) >= {"changed", "same", "renamed"} - {broken}, "scripts: a script was left out")
+    need(base.home.read("zz_file") == "old", "scripts: a file was left in the new version")
+    (base.home.root / ("broken-" + broken)).unlink()
+    base.home.put("ran")
+    base.ask("apply", "--force")
+    need(broken in base.home.read("ran").split(), "scripts: the failed one did not run again")
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_the_layer_that_moved_is_told_apart_and_its_scripts_run_again(home, moved):
+    layer = Base(home, "chezmoi-overlay")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(layer.top), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                               "commit.gpgsign=false", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(version, moved):
+        if layer.top.exists():
+            for path in layer.top.iterdir():
+                if path.name != ".git":
+                    shutil.rmtree(path) if path.is_dir() else path.unlink()
+        folder = ".local/share/chezmoi-overlay/" + ("home/" if moved else "")
+        if moved:
+            home.put(".local/share/chezmoi-overlay/.chezmoiroot", "home\n")
+        home.put(folder + (".chezmoiscripts/" if moved else "") + "run_onchange_after_layer.sh",
+                 '#!/bin/sh\n# %s\necho layer >> "$HOME/ran"\n' % version)
+        git("add", "-A")
+        git("commit", "-q", "-m", version)
+
+    layer.top.mkdir(parents=True)
+    git("init", "-q", "-b", "main")
+    commit("old", False)
+    old = git("rev-parse", "HEAD")
+    commit("new", moved)
+    git("switch", "-q", "--detach", old)
+    layer.ask("apply", "--force")
+    git("switch", "-q", "main")
+    layer.ask("apply", "--force")
+    git("switch", "-q", "--detach", old)
+    look = block("--diff-filter=D").replace("OVERLAY_HEAD", old)
+    code, out = home.run(look)
+    need(code == 0 and bool(out.strip()) == moved, "layer: the command does not tell whether it moved")
+    home.put("ran")
+    layer.ask("apply", "--force")
+    need(home.read("ran").split() == ([] if moved else ["layer"]), "layer: the control ran other scripts")
+    if not moved:
+        return
+    text = block("--bucket=entryState")
+    need("c=chezmoi;" in text and "`c=chezmoi-overlay`" in section(), "layer: the block has no word to change")
+    home.put("dotfiles-before/list")
+    code, out = home.run(text.replace("c=chezmoi;", "c=chezmoi-overlay;"))
+    need(code == 0 and out.strip() == "forgotten", "layer: the block did not print forgotten")
+    home.put("ran")
+    layer.ask("apply", "--force")
+    need(home.read("ran").split() == ["layer"], "layer: its script did not run again")
 
 
 def test_the_scripts_are_forgotten_after_the_sources_are_back_and_before_the_old_apply():

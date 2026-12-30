@@ -74,13 +74,15 @@ Entries are newest first.
 
 **ACTION before the apply, on each machine**
 
-1. Look for a file that would land by mistake. chezmoi deploys what lies in `home/`, ignored files too:
+1. Look for a file or folder that would land by mistake. chezmoi deploys what lies in `home/`, ignored
+   files and empty folders too:
 
    ```sh
    git -C ~/.local/share/chezmoi ls-files --others -- home
+   ( cd ~/.local/share/chezmoi && find home -name __pycache__ -prune -o -type d -exec sh -c '[ -z "$(find "$1" -name __pycache__ -prune -o ! -type d -print)" ]' sh {} \; -print -prune )
    ```
 
-   Right: it prints nothing, or only paths with `__pycache__`. Move any other file out of the checkout.
+   Right: they print nothing, or only paths with `__pycache__`. Move any other file or folder out of the checkout.
 2. On a Mac, look for a list of your own: `ls -Ad ~/.homebrew/Brewfile ~/.Brewfile`. The apply replaces
    the first. Save it, and move its lines to `Brewfile.role` in the private layer. If only `~/.Brewfile` is
    there, `brew bundle --global` reads the base's file from then on.
@@ -1145,8 +1147,8 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    echo "== 16 commands of the layer that apply it"; [ -z "$o" ] || grep -rnIE --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules 'chezmoi-overlay([[:space:]]+[^|;&[:space:]]+)*[[:space:]]+apply' "$o"
    echo "== 17 login places that are here, names only"
    grep -v '^#' "$b/setup/login-places" | while IFS="$(printf '\t')" read -r p n; do [ -n "$p" ] && [ -e "$HOME${p#"~"}" ] && echo "$p ($n)"; done
-   echo "== 18 files and empty folders in the base's checkout that would land by mistake"; git -C "$b" -c core.quotePath=false ls-files --others -- home | grep -v __pycache__/
-   ( cd "$b" && find home -type d -empty -not -path '*/__pycache__*' 2>/dev/null | sed 's|$|/|' )
+   echo "== 18 files and folders in the base's checkout that would land by mistake"; git -C "$b" -c core.quotePath=false ls-files --others -- home | grep -v __pycache__/
+   ( cd "$b" && find home -name __pycache__ -prune -o -type d -exec sh -c '[ -z "$(find "$1" -name __pycache__ -prune -o ! -type d -print)" ]' sh {} \; -print -prune 2>/dev/null | sed 's|$|/|' )
    echo "== 19 lists of Homebrew's own places"; for f in .homebrew/Brewfile .Brewfile; do [ -e "$HOME/$f" ] && echo "~/$f"; done
    echo "== 20 places of the layer that may name an old place of the base"; [ -z "$o" ] || grep -rnIE --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules 'Brewfile|bootstrap-mac|share/chezmoi/' "$o"
    echo "== 21 scripts that the layer's record names"; [ -z "$o" ] || chezmoi-overlay state get-bucket --bucket=scriptState | grep -c runAt
@@ -1158,7 +1160,7 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    - Under 8, a line names a worktree or clone that holds chezmoi data. The apply is refused until it has moved.
    - Under 9, Python must be 3.11 or newer for the `pre-commit` rebuild. The new Brewfile brings `uv` and Vale.
    - Headings 10 to 21 ask what the newer entries need, and each command there only reads. `--version` prints a version. `grep` and `find` read the layer's source, two deployed files and the pulled list of login places. `ls` and `[ -e ]` ask only whether a path is there. `git ls-files` lists names. From 11 to 20, nothing under a heading means that none was found.
-   - Under 18, each line is a file that Git ignores or doesn't track, or an empty folder. A folder has a `/` at its end. chezmoi would deploy it to the home folder. Part 2, step 1 moves it out.
+   - Under 18, each line is a file that Git ignores or doesn't track, or a folder with no file but Python's caches. A folder has a `/` at its end. chezmoi would deploy it to the home folder. Part 2, step 1 moves it out.
    - Under 19, the base's apply replaces `~/.homebrew/Brewfile` on a Mac. If only `~/.Brewfile` is there, `brew bundle --global` reads the base's file from then on.
    - Under 21, a number above 0 means that the base's apply takes the layer for installed. If it is 0, the base's apply applies the layer too, once. Read `chezmoi-overlay diff` first, and apply the base only if the user wants those changes as well.
    - On a Mac without Apple's command line tools, `/usr/bin/python3` opens an install window. So the block doesn't start it there, and says so. `xcode-select --install` installs them, and the user decides that.
@@ -1201,14 +1203,14 @@ Where there is no private layer, do step 1 and go to part 3.
 
    - If the folder exists already and "saved" was printed for it, go on. The first copy is the good one, so don't save again.
    - If the folder exists and "saved" never printed, give the folder another name and run the block again.
-   - **Only where heading 18 names a file or a folder:** the user moves it out of the base's checkout, with this block. No file is deleted. Right: the last line is "no stray file is left".
+   - **Only where heading 18 names a file or a folder:** the user moves it out of the base's checkout, with this block. No file is deleted: each run moves what it finds into a new folder, `~/dotfiles-before/stray.…`. Right: the last line is "no stray file is left".
 
      ```sh
-     ( cd ~/.local/share/chezmoi && s=~/dotfiles-before/stray &&
+     ( cd ~/.local/share/chezmoi && s=$(mktemp -d ~/dotfiles-before/stray.XXXXXX) || exit 1
        stray() { git -c core.quotePath=false ls-files --others -- home | grep -v __pycache__/; }
-       bare() { find home -depth -type d -empty -not -path '*/__pycache__*' "$@"; }
-       stray | while IFS= read -r f; do mkdir -p "$s/$(dirname "$f")" && mv "$f" "$s/$f"; done
-       bare -exec mkdir -p "$s/{}" \; -exec rmdir {} \;
+       bare() { find home -name __pycache__ -prune -o -type d -exec sh -c '[ -z "$(git --literal-pathspecs ls-files -- "$1")" ]' sh {} \; -print -prune; }
+       move() { while IFS= read -r f; do mkdir -p "$s/$(dirname "$f")" && mv "$f" "$s/$f"; done; }
+       bare | move; stray | move
        [ -z "$(stray; bare)" ] && echo "no stray file is left" )
      ```
    - **Only where heading 19 names `~/.homebrew/Brewfile`:** its copy is in `files.tar` now. Move its lines to `dot_dotlocal/Brewfile.role` of the private layer, in step 2.
@@ -1370,15 +1372,19 @@ So the steps are:
    ```
 4. Apply the old version, in both layers. A warning that the config file template has changed is expected. Look first: `ls -A ~/.claude/standards ~/.claude/skills/kb-tier0-writes` must find no file, since the new version deleted them. If it finds one before the first command below has run, it was made since: move it into `~/dotfiles-before`.
 
-   Then let chezmoi forget which scripts of the base have run. This changes chezmoi's own record, and no file of the home folder. Right: it prints "forgotten". If it doesn't, stop.
+   Then let chezmoi forget which scripts of the base have run. This changes chezmoi's own record, and no file of the home folder. Right: it prints "forgotten".
 
    ```sh
-   ( chezmoi state get-bucket --bucket=entryState > "$keep/records" &&
+   ( c=chezmoi; "$c" state get-bucket --bucket=entryState > "$keep/records" &&
      jq -r 'to_entries[] | select(.value.type == "script") | .key' "$keep/records" > "$keep/scripts" &&
      while IFS= read -r s; do
-       chezmoi state delete --bucket=entryState --key="$s" < /dev/null || exit 1
+       "$c" state delete --bucket=entryState --key="$s" < /dev/null || exit 1
      done < "$keep/scripts" ) && echo forgotten
    ```
+
+   - If it doesn't print "forgotten", run the block again. That is safe. In a new terminal, type `keep=~/dotfiles-before` first. Steps 5 and 6 need it too.
+   - If `jq` isn't found, install it (`brew install jq` on a Mac, the system's package manager on Linux), and run the block again.
+   - If it still doesn't print "forgotten", go on, and report it. The new worktree configuration, launch agents or Git hooks may then stay.
 
    The plain `chezmoi apply` below then runs each `run_onchange_` script of the old base once more:
 
@@ -1386,7 +1392,13 @@ So the steps are:
    - They load the launch agents, or start the user timers, and check the downloaded skills.
    - Where `miseActive` is on, one records the trusted mise files.
 
-   No `run_once_` script runs again, since chezmoi keeps those in another record. The private layer needs no such step. Its scripts keep their places, so each one whose text changes back runs again.
+   No `run_once_` script runs again, since chezmoi keeps those in another record. The private layer needs no such step where its scripts kept their places. Each one whose text changes back then runs again. To see whether they did:
+
+   ```sh
+   git -C ~/.local/share/chezmoi-overlay diff --name-only --no-renames --diff-filter=D OVERLAY_HEAD main -- '*run_onchange_*'
+   ```
+
+   It prints nothing where they did. If it prints a script, that one may have moved. Run the block above again then. Put `c=chezmoi-overlay` in place of `c=chezmoi`.
 
    Then:
 
@@ -1397,6 +1409,8 @@ So the steps are:
    ```
 
    The first command brings back 7 files that the new version had deleted: `SKILL.md` of the skill `kb-tier0-writes`, and in `~/.claude/standards` the files `autonomy.md`, `corrections.md`, `delegation.md`, `sessions.md`, `verification.md` and `working-style.md`. Without it, `chezmoi apply` stops at each of them and asks, as "has changed since chezmoi last wrote it". `--force` answers for every changed file that its command covers, so give it these two paths only. If it says "not managed", the old version is from before that folder: leave that path out, and run it again.
+
+   If a script fails and stops an apply, run that apply again with `--keep-going`, as in `chezmoi apply --keep-going`. It applies the rest, and reports the failure again. Go on, and report the script. Each apply from then on runs it again, until it works.
 
    If the second or third command asks about another file, leave the question open. If that file exists, copy it first, in a second terminal. Type its path from the home folder in place of the words in capitals, and keep the quotes:
 
