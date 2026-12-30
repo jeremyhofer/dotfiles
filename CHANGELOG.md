@@ -52,27 +52,67 @@ entry that names another entry "below" can mean one in an archive.
 
 Entries are newest first.
 
-## 2026-12-29 (macOS: the Brewfile lands as `~/.homebrew/Brewfile`; ACTION for a layer that names its old place)
+## 2026-12-29 (all that chezmoi reads moves into `home/`, a Mac gets `~/.homebrew/Brewfile`; ACTION before the apply, and for an old place in a layer)
 
-- **What moved.** The base's `Brewfile` is now `home/dot_homebrew/Brewfile` in this repository. An apply
-  on macOS writes it to `~/.homebrew/Brewfile`, so `brew bundle --global` works from any folder. Nothing
-  lands on Linux.
-- **ACTION for a private layer.** Search it for `share/chezmoi/Brewfile` and `chezmoi source-path)/Brewfile`,
-  and mend each one that you find. Nothing is left at the old place.
-- **If the machine has a `~/.homebrew/Brewfile` of its own**, move its lines to `~/.dotlocal/Brewfile.role`
-  in the private layer before the apply, which replaces it.
-- **After a pull, before the apply,** the deployed copy is still the old list. Install from the
-  repository's copy: `brew bundle --file ~/.local/share/chezmoi/home/dot_homebrew/Brewfile`. The check
-  before an apply reads that copy too, and prints the command when a required tool is missing.
+**What moved in this repository**
 
-## 2026-12-29 (all that chezmoi reads moves into `home/`; the script `install-git-hooks` gets a new name)
+- Every file that chezmoi reads is below `home/`, and the scripts are in `home/.chezmoiscripts/`.
+  `.chezmoiroot` names the folder. `tests/`, `setup/`, `tools/` and `docs/` stay at the top.
+- `bootstrap-mac.sh` is now `setup/bootstrap-mac.sh`, and `.skill-page-limits` is in `setup/` too.
+- The `Brewfile` is now `home/dot_homebrew/Brewfile`. Nothing is left at an old place.
 
-- **What moved.** Every file that chezmoi reads is below `home/` in this repository, and the scripts are
-  in `home/.chezmoiscripts/`. `.chezmoiroot` names the folder. What lands on a machine keeps its path.
-- **One script is renamed.** `run_onchange_install-git-hooks.sh.tmpl` is now
-  `run_onchange_after_install-git-hooks.sh.tmpl`, so it still runs after the files. It now ends with an
-  error where the checkout has no `.git`.
-- **Each `run_onchange_` script runs once more** at the next apply, since its place is part of its name.
+**What changes on a machine**
+
+- On macOS an apply writes a new file, `~/.homebrew/Brewfile`. So `brew bundle --global` works from any
+  folder. On Linux nothing new lands. Each other file keeps its place.
+- `run_onchange_install-git-hooks.sh.tmpl` is now `run_onchange_after_install-git-hooks.sh.tmpl`. It ends
+  with an error where the checkout has no `.git`.
+- Each `run_onchange_` script runs once more at the next apply, since its place is part of its name.
+  No `run_once_` script runs again.
+- The file tools of a Claude session are denied `~/.homebrew/**` and `~/.dotlocal/Brewfile.role`, since
+  Homebrew runs both as code.
+
+**ACTION before the apply, on each machine**
+
+1. Look for a file that would land by mistake. chezmoi deploys what lies in `home/`, ignored files too:
+
+   ```sh
+   git -C ~/.local/share/chezmoi ls-files --others -- home
+   ```
+
+   Right: it prints nothing, or only paths with `__pycache__`. Move any other file out of the checkout.
+2. On a Mac, look for a list of your own: `ls -Ad ~/.homebrew/Brewfile ~/.Brewfile`. The apply replaces
+   the first. Save it, and move its lines to `Brewfile.role` in the private layer. If only `~/.Brewfile` is
+   there, `brew bundle --global` reads the base's file from then on.
+3. On a Mac, install from the pulled list. `~/.homebrew/Brewfile` is missing, or the old one, until the apply:
+
+   ```sh
+   f=$(chezmoi source-path ~/.homebrew/Brewfile) && brew bundle --file "$f"
+   ```
+
+   Keep the `&&`. The command reads the pinned downloads too, so it needs GitHub where one of them is new.
+   The check before an apply reads the pulled list as well. It prints the command when a required tool is missing.
+
+**ACTION for a private layer, or a program of your own, that names an old place**
+
+1. Find the places, in the layer's checkout:
+
+   ```sh
+   git grep -nE 'Brewfile|bootstrap-mac|share/chezmoi/'; echo searched
+   ```
+
+2. Mend each one that the base's move broke, right after the base's apply:
+   - The list is `~/.homebrew/Brewfile`, and the first installer is `setup/bootstrap-mac.sh`.
+   - `chezmoi source-path` now prints the folder `home/`. A program that needs the checkout's top asks
+     `chezmoi git -- rev-parse --show-toplevel`. A path to `tests/` or `setup/` needs that.
+   - A source file is `chezmoi source-path <its place in the home folder>`.
+
+**What you needn't do**
+
+- A private layer in the old form goes on working. Nothing forces it to move, and the base's tools read
+  both forms.
+- No file has to be moved by hand, and nothing has to be installed anew. chezmoi may warn that its config
+  template has changed. `chezmoi init` ends the warning, and the old config works too.
 
 ## 2026-12-29 (changelog entries of 2026-12-01 to 2026-12-13 move to an archive file; nothing to do)
 
