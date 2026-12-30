@@ -59,7 +59,7 @@ refusal, `launch.env` and the model rules.
 1. **The outgoing session parks**, with a handoff that says what follows (skill
    `parking-and-handoff`). Step 2 is for a handoff that asks for a refresh.
 2. **The human runs `fleet-canonicals refresh <name>`**, from a plain terminal, another session or
-   the agents view. A session runs it only outside its Bash sandbox, since a launch
+   the agents view. A session runs it only outside its Bash sandbox. A launch
    creates a job directory that sandboxed Bash cannot write. See "Sandbox and permissions" in
    `docs/reference/fleet-sessions.md` of the checkout that `chezmoi git -- rev-parse --show-toplevel` prints.
    It pre-flights the declared launch before stopping anything: a name it cannot start isn't stopped.

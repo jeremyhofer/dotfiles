@@ -57,7 +57,7 @@ ALLOWED = {
         (BOTH, "dd37f5703bcc", "two Edit denies more, for the lists that `brew bundle` runs as code"),
     ".claude/skills/brew-and-brewfiles/SKILL.md": (BOTH, "40ff3938630c", BREWFILE),
     ".claude/skills/canonical-takeover/SKILL.md":
-        (BOTH, "79eac4965d92", "asks Git for the checkout's top, which chezmoi's source folder no longer is"),
+        (BOTH, "3cf5d304cec0", "asks Git for the checkout's top, which chezmoi's source folder no longer is"),
     ".claude/skills/claude-config-layers/SKILL.md": (BOTH, "2ed4182c6594", PLACE),
     ".claude/skills/claude-config-layers/references/settings-files.md": (BOTH, "3f88ce0048b9", PLACE),
     ".claude/skills/dotfiles-layout-and-bootstrap/SKILL.md": (BOTH, "29a85337fef3", "says where a new file goes"),
