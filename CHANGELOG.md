@@ -1329,6 +1329,8 @@ When to go back, and when not:
 
 An apply of the old commit is not enough. It leaves 113 new files on a Mac, and one more for each of `nightlyAudit` and `miseActive` that is on. In `~/.claude/settings.json` it leaves the base's fixed compaction window of 400,000 tokens, and it can leave the 57 new deny rules. Two faults follow: a session can't commit in a project that uses `pre-commit`, and an old `context-cap-percent` makes sessions compact too early.
 
+The base's own `run_onchange_` scripts wouldn't run again either. chezmoi keeps a record of each one under its place. The new version has them in another folder, so the records of the old places still hold the old texts. The new worktree configuration, launch agent and Git hooks would stay. Step 4 deletes these records.
+
 So the steps are:
 
 1. If `pre-commit-rebuild` ran, undo it first: `pre-commit-rebuild --undo`. The hook folder from before then stands again, with whatever sessions could write in it.
@@ -1357,7 +1359,27 @@ So the steps are:
    h=~/.local/share/chezmoi/home
    if [ -e "$h" ]; then mv "$h" ~/dotfiles-before/leftover-home && echo "moved aside"; else echo "no leftover"; fi
    ```
-4. Apply the old version, in both layers. A warning that the config file template has changed is expected. Look first: `ls -A ~/.claude/standards ~/.claude/skills/kb-tier0-writes` must find no file, since the new version deleted them. If it finds one before the first command below has run, it was made since: move it into `~/dotfiles-before`. Then:
+4. Apply the old version, in both layers. A warning that the config file template has changed is expected. Look first: `ls -A ~/.claude/standards ~/.claude/skills/kb-tier0-writes` must find no file, since the new version deleted them. If it finds one before the first command below has run, it was made since: move it into `~/dotfiles-before`.
+
+   Then let chezmoi forget which scripts of the base have run. This changes chezmoi's own record, and no file of the home folder. Right: it prints "forgotten". If it doesn't, stop.
+
+   ```sh
+   ( chezmoi state get-bucket --bucket=entryState > "$keep/records" &&
+     jq -r 'to_entries[] | select(.value.type == "script") | .key' "$keep/records" > "$keep/scripts" &&
+     while IFS= read -r s; do
+       chezmoi state delete --bucket=entryState --key="$s" < /dev/null || exit 1
+     done < "$keep/scripts" ) && echo forgotten
+   ```
+
+   The plain `chezmoi apply` below then runs each `run_onchange_` script of the old base once more:
+
+   - They write `~/.config/worktrunk/config.toml`, and install the base's Git hooks.
+   - They load the launch agents, or start the user timers, and check the downloaded skills.
+   - Where `miseActive` is on, one records the trusted mise files.
+
+   No `run_once_` script runs again, since chezmoi keeps those in another record. The private layer needs no such step. Its scripts keep their places, so each one whose text changes back runs again.
+
+   Then:
 
    ```sh
    chezmoi apply --force ~/.claude/standards ~/.claude/skills/kb-tier0-writes

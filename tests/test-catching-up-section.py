@@ -7,7 +7,7 @@
 written, in a made-up home: the two that only look, and those that save, list, move aside and put back.
 A person pastes them on a machine where nothing else tests them, so this runs them with the system's own
 `tar`, `comm`, `cp`, `find` and shells, on Linux and macOS. `chezmoi`, `chezmoi-overlay` and `apply-status`
-are stand-ins; Git is the real one, on made-up checkouts. The blocks are read from the changelog or, once the section has moved, from its archive.
+are stand-ins; Git is the real one, on made-up checkouts. For the record of the scripts chezmoi is the real one too. The blocks are read from the changelog or, once the section has moved, from its archive.
 
 On macOS the first block also asks the real `defaults` and reads the administrator's real rules. So a failure
 prints the name of the check alone, and never what a block printed.
@@ -360,6 +360,107 @@ def test_going_back_moves_aside_only_what_is_new_and_puts_the_saved_files_back(s
                        ("dotfiles-before/CHANGELOG.md", "steps")):
         need(saved.read(name) == text, "put back: wrong content: " + name)
     need((saved.root / "Devel/mani.yaml").is_symlink(), "put back: the record is no longer a link")
+
+
+# A base in its three states. `changed` reads another text in the new version, `same` doesn't, `renamed` has
+# another word in its name there, `added` is only in the new version, and the last two run once and always.
+SCRIPTS_OF = {
+    "old": {"run_onchange_after_changed.sh": "1", "run_onchange_after_same.sh": "1", "run_onchange_renamed.sh": "1",
+            "run_once_after_once.sh": "1", "run_after_always.sh": "1"},
+    "new": {"run_onchange_after_changed.sh": "2", "run_onchange_after_same.sh": "1", "run_onchange_after_renamed.sh": "2",
+            "run_onchange_after_added.sh": "1", "run_once_after_once.sh": "1", "run_after_always.sh": "1"},
+}
+
+
+class Base:
+    """The real chezmoi on a made-up checkout, home and record. Each script writes its name down."""
+
+    def __init__(self, home):
+        exe = shutil.which("chezmoi")
+        if not exe:
+            pytest.skip("chezmoi not installed")
+        self.home, self.top = home, home.root / ".local/share/chezmoi"
+        home.put("empty.toml")
+        home.tool("chezmoi", 'exec "%s" --config "$HOME/empty.toml" --source "$HOME/.local/share/chezmoi" --destination "$HOME" '
+                  '--persistent-state "$HOME/record.db" --cache "$HOME/cache" --no-tty "$@"' % exe)
+
+    def checkout(self, version, moved=False):
+        if self.top.exists():
+            shutil.rmtree(self.top)
+        folder = ".local/share/chezmoi/" + ("home/" if moved else "")
+        if moved:
+            self.home.put(".local/share/chezmoi/.chezmoiroot", "home\n")
+        self.home.put(folder + "dot_file", version)
+        for name, text in SCRIPTS_OF[version].items():
+            word = name.rpartition("_")[2].removesuffix(".sh")
+            self.home.put(folder + (".chezmoiscripts/" if moved else "") + name,
+                          '#!/bin/sh\n# %s\necho %s >> "$HOME/ran"\n' % (text, word))
+
+    def ask(self, *args):
+        code, out = self.home.run("chezmoi " + " ".join(args), "sh")
+        need(code == 0, "record: chezmoi failed: " + args[0])
+        return out
+
+    def apply(self, version, moved=False):
+        """The scripts that ran."""
+        self.checkout(version, moved)
+        self.home.put("ran")
+        self.ask("apply", "--force")
+        return set(self.home.read("ran").split())
+
+    def would_run(self):
+        """What chezmoi's own status names, without the one that always runs."""
+        lines = self.ask("status", "--include=scripts").splitlines()
+        return {Path(line[3:]).stem for line in lines} - {"always"}
+
+
+@pytest.fixture
+def base(home):
+    home.put("dotfiles-before/list")
+    made = Base(home)
+    need(made.apply("old") == {"changed", "same", "renamed", "once", "always"}, "record: the first apply ran other scripts")
+    return made
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+def test_going_back_from_the_moved_layout_runs_the_scripts_again(base, shell):
+    # Without the move, the names stay, and the old version runs again what the new one had changed.
+    base.apply("new")
+    base.checkout("old")
+    unmoved = base.would_run()
+    need(unmoved == {"changed", "renamed"}, "scripts: the control without the move names others")
+    base.apply("old")
+    need(base.apply("new", moved=True) >= {"changed", "renamed", "added"}, "scripts: the move ran none")
+    base.checkout("old")
+    need(base.would_run() == set(), "scripts: the fault that the block mends is gone, so this test shows nothing")
+    text = block("--bucket=entryState")
+    for _ in range(2):    # the second time there is no record left
+        code, out = base.home.run(text, shell)
+        need(code == 0 and out.strip() == "forgotten", "scripts: the block did not print forgotten alone")
+    need(base.would_run() == {"changed", "same", "renamed"}, "scripts: the wrong ones would run")
+    need(".file" in base.ask("state", "get-bucket", "--bucket=entryState"), "scripts: the record of a file is gone")
+    base.home.put("ran")
+    base.ask("apply", "--force", "~/.file")
+    need(base.home.read("ran") == "", "scripts: the apply of a path ran some, so the plain one after it would not")
+    need(base.apply("old") == {"changed", "same", "renamed", "always"}, "scripts: the wrong ones ran")
+    # On another day the new version's own scripts run once more too.
+    need(base.apply("new", moved=True) == {"changed", "same", "renamed", "added", "always"},
+         "scripts: a second try of the new version leaves some out")
+
+
+def test_a_record_that_cannot_be_read_or_changed_does_not_print_forgotten(base):
+    text = block("--bucket=entryState")
+    real = base.home.read(".local/bin/chezmoi")
+    for word in ("get-bucket", "delete"):
+        base.home.put(".local/bin/chezmoi", real.replace("#!/bin/sh\n", '#!/bin/sh\n[ "$2" = %s ] && exit 1\n' % word))
+        code, out = base.home.run(text)
+        need(code != 0 and "forgotten" not in out, "scripts: a failing %s still printed forgotten" % word)
+
+
+def test_the_scripts_are_forgotten_after_the_sources_are_back_and_before_the_old_apply():
+    text = section()
+    places = [text.find(mark) for mark in ("switch --detach BASE_HEAD", "--bucket=entryState", "chezmoi apply --force ~/.claude/standards")]
+    need(-1 not in places and places == sorted(places), "scripts: the block stands at another place")
 
 
 if __name__ == "__main__":
