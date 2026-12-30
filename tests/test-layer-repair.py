@@ -274,10 +274,10 @@ def test_a_source_path_with_a_quote_and_a_blank_does_not_break_the_merge(tmp_pat
     machine = Machine(tmp_path, fragment=ASKS)
     source = tmp_path / "o'neil $HOME `id`"
     shutil.copytree(machine.base, source)
-    tool = source / "private_dot_local/bin/executable_fleet-decl"
+    tool = source / source_path("private_dot_local/bin/executable_fleet-decl")
     tool.write_text("#!/bin/sh\necho /shipped/data\n")
     rendered = machine.run(CHEZMOI, "--source", str(source), "execute-template", "--file",
-                           str(source / "dot_claude/modify_settings.json.tmpl"))
+                           str(source / source_path("dot_claude/modify_settings.json.tmpl")))
     assert rendered.returncode == 0, rendered.stderr
     machine.write(machine.tmp / "merge", rendered.stdout)
     machine.write(machine.deployed, ASKS)

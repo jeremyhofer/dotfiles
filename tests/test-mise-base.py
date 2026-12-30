@@ -280,7 +280,7 @@ def scratch_source(tmp: Path) -> Path:
                             "--exclude-standard"], capture_output=True, check=True).stdout
     for rel in filter(None, files.decode().split("\0")):
         s = ROOT / rel
-        if not (s.exists() or s.is_symlink()) or rel.startswith(".chezmoiexternal"):
+        if not (s.exists() or s.is_symlink()) or rel.startswith(source_path(".chezmoiexternal")):
             continue
         if stat.S_ISCHR(s.lstat().st_mode):  # a sandbox placeholder, never source: unreadable
             continue

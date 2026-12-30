@@ -16,6 +16,7 @@ SOURCE_DIR=$(python3 "$(dirname "$0")/source_dir.py")
 command -v bash >/dev/null 2>&1 || { echo "test: bash is required" >&2; exit 1; }
 
 checked=0
+deployed=0
 bad=0
 for f in "$here"/setup/* "$here"/tests/*.sh "$here"/${SOURCE_DIR}private_dot_local/bin/executable_*; do
   [ -f "$f" ] || continue
@@ -33,9 +34,10 @@ for f in "$here"/setup/* "$here"/tests/*.sh "$here"/${SOURCE_DIR}private_dot_loc
     fi
   done
   checked=$((checked + 1))
+  case "$f" in "$here"/${SOURCE_DIR}private_dot_local/*) deployed=$((deployed + 1)) ;; esac
 done
 
-[ "$checked" -gt 0 ] || { echo "FAIL: no shell scripts found to check"; exit 1; }
+[ "$deployed" -gt 0 ] || { echo "FAIL: no shell script found in ${SOURCE_DIR}private_dot_local/bin"; exit 1; }
 echo "$checked script(s) checked, $bad failure(s)"
 [ "$bad" -eq 0 ] || exit 1
 echo PASS

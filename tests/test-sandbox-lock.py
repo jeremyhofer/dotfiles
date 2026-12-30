@@ -579,7 +579,7 @@ def test_the_entries_are_data_a_new_line_needs_no_code(tmp_path):
     src = chezmoi_source(REPO, __file__)
     work = tmp_path / "src"
     shutil.copytree(src, work, symlinks=True)
-    with open(work / ".chezmoitemplates" / "sandbox-lock.linux", "a") as f:
+    with open(work / source_path(".chezmoitemplates") / "sandbox-lock.linux", "a") as f:
         f.write("/run/added-by-a-later-part\n")
     h = tmp_path / "home"
     h.mkdir()
@@ -845,7 +845,7 @@ def test_the_after_script_is_keyed_on_the_fragment_and_empty_on_macos(tmp_path):
     first = render(tmp_path, AFTER_TMPL)
     work = tmp_path / "src"
     shutil.copytree(chezmoi_source(REPO, __file__), work, symlinks=True)
-    with open(work / ".chezmoitemplates" / "sandbox-lock.linux", "a") as f:
+    with open(work / source_path(".chezmoitemplates") / "sandbox-lock.linux", "a") as f:
         f.write("/run/added\n")
     assert render(tmp_path, AFTER_TMPL, source=work) != first, "a changed fragment re-runs the script"
     assert render(tmp_path, AFTER_TMPL, os_name="darwin").strip() == ""

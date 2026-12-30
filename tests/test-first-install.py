@@ -663,7 +663,7 @@ def test_the_check_finds_fleet_decl_as_the_merge_does(tmp_path, where):
 printf '{"declared": {"sandbox": {"filesystem": {"denyWrite": ["%s"]}}}}' "$said"
 """)
     (rig.home / "wanted").write_text(where)
-    tools = {"the source": rig.src / "private_dot_local/bin/executable_fleet-decl"}
+    tools = {"the source": rig.src / source_path("private_dot_local/bin/executable_fleet-decl")}
     if where == "installed":
         tools["installed"] = rig.home / ".local/bin/fleet-decl"
     for name, tool in tools.items():

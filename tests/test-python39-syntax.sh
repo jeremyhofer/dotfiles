@@ -9,7 +9,8 @@
 # The checking is `python39-lint` (private_dot_local/bin/executable_python39-lint), the tool any
 # repository's hook can call; its header lists what it refuses and why, and tests/test-python39-lint.py
 # holds each check, and what this script hands over. tests/small_env.py is checked too: it starts every
-# suite. This script selects which of this repository's files to hand the tool:
+# suite. So is tests/source_dir.py, which shell suites run with the python3 on PATH. This script selects
+# which of this repository's files to hand the tool:
 #   - each file below a folder that chezmoi deploys (`dot_*`, `private_*`) that is named *.py or whose
 #     first line asks for the machine's python3. One that `uv run --script` starts brings its own Python;
 #   - no template: chezmoi has not rendered it, so it need not parse. The one Python template only
@@ -47,7 +48,7 @@ else
       case " $except " in (*" ${f#"$here"/} "*) ;; (*) printf '%s\n' "$f" ;; esac
     done)
   [ -n "$files" ] || { echo "FAIL: no Python tools found to check" >&2; exit 1; }
-  files="$files $here/tests/apply-suites.py $here/tests/seed-uv-cache.py $here/tests/small_env.py $here/setup/overlay-doctor $here/setup/skill-page-check $here/setup/external-pins"
+  files="$files $here/tests/apply-suites.py $here/tests/seed-uv-cache.py $here/tests/small_env.py $here/tests/source_dir.py $here/setup/overlay-doctor $here/setup/skill-page-check $here/setup/external-pins"
   for f in $except; do
     out=$(python3 -I "$lint" "$here/$f" 2>&1) || true
     # Two lines: the import, then the count.
