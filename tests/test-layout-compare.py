@@ -70,6 +70,8 @@ ALLOWED = {
     ".homebrew": (MACOS, "9f656f0a8011", BREWFILE),
     ".homebrew/Brewfile": (MACOS, "0d0a727f7e4c", BREWFILE),
     ".local/bin/apply-status": (BOTH, "3e44840cf2d0", PLACE),
+    ".local/bin/claude-dispatch-hook":
+        (BOTH, "5ac2fc1666b6", "bounds the texts that bash cuts apart, and hands a refusal to jq on stdin"),
     ".local/bin/claude-message-stamp-hook": (BOTH, "524abf99a679", PLACE),
     ".local/bin/claude-mise-path-hook": (BOTH, "f1fb10060bf9", PLACE),
     ".local/bin/claude-project-settings": (BOTH, "61bb7e752f7c", PLACE),

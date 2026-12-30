@@ -62,6 +62,14 @@
 #                    No line of a prompt is read past its first 10000 characters, so that the time
 #                    grows no faster than the text.
 #
+#                    A name in the list that is longer than 100 characters is unusable, as one of
+#                    another type is, and skips only the checks that use it: `required.dispatch` the
+#                    "Done when" check; `line`, `open`, `settled` or one of `lists` in `critic_order`
+#                    the critic's check, its "Reaches:" line too; `reach` that line alone. The parts
+#                    of an order are only quoted, so the check stays and its refusal cuts them after
+#                    300 characters (at most the first 100 parts). A refusal quotes at most 80
+#                    characters of a model's name.
+#
 #                    Also matcher "Workflow". Refuses an Agent call whose `model` names Fable
 #                    (any case, any id containing it, such as claude-fable-5-2), and a Workflow
 #                    whose script mentions Fable anywhere (inline `script`, or the file at
@@ -114,8 +122,9 @@ done
 command -v jq >/dev/null 2>&1 || exit 0
 input=$(cat 2>/dev/null) || exit 0
 
+# The reason goes in on stdin: the kernel limits the length of an argument.
 deny() {
-  jq -n --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
+  printf '%s' "$1" | jq -Rs '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: .}}'
 }
 
 fable_reason="The Fable model is not used for delegation here unless the person who started this session set CLAUDE_FABLE_OPTIN=1. It is not set."
@@ -139,14 +148,26 @@ fi
 
 # The name and parts come from the list of work forms, never from here: tools that read the same
 # list cannot disagree with this one. Any trouble reading it leaves $need empty, and no order check.
+# Every string taken from the list is bounded here: bash cuts text apart in time that grows with the
+# square of its length, and the critic's names go to the next jq as an argument.
 need=; count=; parts=; critic=null
 nl=$'\n'
 if [ -n "$order" ]; then
   list=${HANDING_OVER_WORK_FORMS:-${HOME:-}/.config/handing-over-work/forms.json}
-  [ -r "$list" ] && lf=$(jq -r '
-    ([(.required.dispatch | if type == "string" then . else "" end),
-      (.forms.order.parts // [] | length), (.forms.order.parts // [] | join(", "))] | @tsv),
-    (.critic_order | tojson)' "$list" 2>/dev/null) &&
+  [ -r "$list" ] && lf=$(jq -rs '
+    def name: if type == "string" and length <= 100 then . else null end;
+    def cut: if type == "string" and length > 300 then .[0:300] + "..." else . end;
+    # A file with more than one document, or none, is no list.
+    select(length == 1) | .[0]
+    | ([(.required.dispatch | name) // "",
+        (.forms.order.parts // [] | length),
+        ([limit(100; (.forms.order.parts // [])[]) | cut] | join(", ") | cut)] | @tsv),
+      (.critic_order
+       | if type == "object" then
+           {line: (.line | name), open: (.open | name), settled: (.settled | name), reach: (.reach | name),
+            lists: (.lists | if type == "array" and length == 2 then map(name) else null end)}
+         else null end
+       | tojson)' "$list" 2>/dev/null) &&
   critic=${lf#*"$nl"} && lf=${lf%%"$nl"*} &&
   need=${lf%%	*} && lf=${lf#*	} && count=${lf%%	*} && parts=${lf#*	}
   [ -n "$parts" ] || need=
@@ -258,15 +279,18 @@ read_dispatch() { # <name> <the critic's names, as JSON>
       end;
   select(.tool_name == "Agent" or .tool_name == "Task")
   | (.tool_input.subagent_type // "general-purpose") as $type
+  | (.tool_input.model // "") as $model
   # Every line is cut before a pattern reads it: a pattern can take the square of a line in time.
   | (.tool_input.prompt // "" | if type == "string" then . else "" end
      | split("\n") | map(.[0:10000]) | lines_joined) as $prompt
-  | [$type,
+  # What goes back to bash is short, whatever the input holds.
+  | [($type | if type == "string" then .[0:200] else . end),
      (if $n == "" then "1"
       elif ($prompt | test("(^|" + edge + ")_*" + words($n) + "_*($|" + edge + ")"; "i"))
       then "1" else "0" end),
      (if $type == "critic" then (try ($c | if usable then fault($prompt) else "" end) catch "") else "" end) // "",
-     (.tool_input.model // "")] | @tsv' 2>/dev/null
+     (if ($model | type) == "string" and ($model | ascii_downcase | contains("fable")) then "fable" else "" end),
+     ($model | if type == "string" and length > 80 then .[0:80] + "..." else . end)] | @tsv' 2>/dev/null
 }
 # Trouble that the list brings into the read leaves the order checks out, never the model check.
 fields=$(read_dispatch "$need" "$critic") ||
@@ -277,13 +301,15 @@ rest=${fields#*	}
 has=${rest%%	*}
 rest=${rest#*	}
 fault=${rest%%	*}
+rest=${rest#*	}
+fable=${rest%%	*}
 model=${rest#*	}
 
 # A fork has the whole conversation, and ignores `model`: nothing here applies to it.
 [ "$type" = fork ] && exit 0
 reason=
-if [ -n "$model" ] && [ "${CLAUDE_FABLE_OPTIN:-}" != 1 ]; then
-  case "$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')" in
+if [ "${CLAUDE_FABLE_OPTIN:-}" != 1 ]; then
+  case "$fable" in
     *fable*) reason="Refused: this dispatch names the model \"$model\". $fable_reason
 
 Start the task again on the cheapest of haiku, sonnet or opus that does it well. $fable_tail" ;;

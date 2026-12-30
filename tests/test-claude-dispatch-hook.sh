@@ -464,6 +464,68 @@ for l in l-empty l-two l-huge l-array; do
   out=$(runl "$T/$l.json" "$(agent_payload critic fable Agent '' "nothing")" --order); expect "$l: fable is still refused" deny "$out" $?
 done
 
+echo "long names and long input:"
+# Linux takes at most 128 KB as one argument. The sizes under that reach the slow paths there too.
+# payload <file> <jq filter over {type, model, prompt}>: an order to a critic with no model.
+payload() {
+  jq -cn '{type: "critic", model: null, prompt: "nothing"} | '"$2"' | {tool_name: "Agent",
+    tool_input: ({subagent_type: .type, prompt: .prompt} + (if .model == null then {} else {model: .model} end))}' > "$1"
+}
+# timed <label> <allow|deny> <list> <payload file>: judged, within 5 s, and any refusal stays short.
+timed() {
+  start=$(date +%s)
+  out=$(HANDING_OVER_WORK_FORMS="$3" "$HOOK" require-model --order < "$4" 2>"$T/err"); status=$?
+  took=$(($(date +%s) - start))
+  expect "$1" "$2" "$out" $status
+  [ "$took" -le 5 ] && ok "$1: takes ${took} s" || no "$1: took ${took} s, want 5 or less"
+  reason=$(reason_of "$out")
+  [ "${#reason}" -le 2000 ] && ok "$1: ${#reason} characters" || no "$1: a refusal of ${#reason} characters"
+}
+says() { case "$reason" in *"$2"*) ok "$1: says $2" ;; *) no "$1: does not say $2" ;; esac; }
+silent() { case "$reason" in *"$2"*) no "$1: says $2" ;; *) ok "$1: does not say $2" ;; esac; }
+payload "$T/p-none.json" '.'
+payload "$T/p-fable.json" '.model = "fable"'
+for n in 100 5000 30000 100000 200000; do
+  jq -c --argjson n "$n" '.critic_order.line = ("x" * $n)' "$T/critic.json" > "$T/l-name.json"
+  timed "a line name of $n, no model" deny "$T/l-name.json" "$T/p-none.json"; says "a line name of $n, no model" haiku
+  timed "a line name of $n, fable" deny "$T/l-name.json" "$T/p-fable.json"; says "a line name of $n, fable" CLAUDE_FABLE_OPTIN=1
+done
+# A name over the limit skips the checks that use it, and no other.
+for f in '.required.dispatch' '.critic_order.line' '.critic_order.open' '.critic_order.settled' '.critic_order.lists[0]' '.critic_order.reach' '.forms.order.parts[0]'; do
+  jq -c "$f"' = ("x" * 100000)' "$T/critic.json" > "$T/l-name.json"
+  timed "a long $f, no model" deny "$T/l-name.json" "$T/p-none.json"
+  says "a long $f, no model" haiku
+  case "$f" in
+    .required*) silent "a long $f" "Done when"; says "a long $f" 'no line that starts "Options:"' ;;
+    .critic_order.reach) says "a long $f" 'no line that starts "Options:"'; says "a long $f" 'Done when'; silent "a long $f" 'Reaches' ;;
+    .critic_order*) says "a long $f" 'Done when'; silent "a long $f" 'This order to a critic' ;;
+    .forms*) says "a long $f" 'it has no "Done when"'; says "a long $f" 'no line that starts "Options:"' ;;
+  esac
+done
+# 100 characters is the longest name that is used.
+jq -c '.required.dispatch = ("x" * 100)' "$T/critic.json" > "$T/l-name.json"
+timed "a name of 100" deny "$T/l-name.json" "$T/p-none.json"; says "a name of 100" 'it has no "xxxx'
+jq -c '.required.dispatch = ("x" * 101)' "$T/critic.json" > "$T/l-name.json"
+timed "a name of 101" deny "$T/l-name.json" "$T/p-none.json"; silent "a name of 101" 'it has no "xxxx'
+jq -c '.forms.order.parts = [range(30000) | "p"]' "$T/critic.json" > "$T/l-name.json"
+timed "30000 parts" deny "$T/l-name.json" "$T/p-none.json"; says "30000 parts" '30000 parts'
+for n in 100000 200000; do
+  payload "$T/p.json" ".type = (\"x\" * $n)"
+  timed "a type of $n, no model" deny "$T/critic.json" "$T/p.json"; says "a type of $n, no model" haiku
+  payload "$T/p.json" ".type = (\"x\" * $n) | .model = \"fable\""
+  timed "a type of $n, fable" deny "$T/critic.json" "$T/p.json"; says "a type of $n, fable" CLAUDE_FABLE_OPTIN=1
+  payload "$T/p.json" ".type = \"general-purpose\" | .model = (\"x\" * $n + \"FaBlE\")"
+  timed "a model of $n that ends in fable" deny "$T/critic.json" "$T/p.json"; says "a model of $n that ends in fable" CLAUDE_FABLE_OPTIN=1
+  payload "$T/p.json" ".type = \"general-purpose\" | .model = (\"x\" * $n) | .prompt = \"Done when. x.\""
+  timed "a model of $n without fable" allow "$T/critic.json" "$T/p.json"
+done
+
+# Every refusal above is short, so deny is also run alone, with a text that no argument could hold.
+{ sed -n '/^deny() {$/,/^}$/p' "$HOOK"; echo 'deny "$(head -c 200000 /dev/zero | tr "\0" x)"'; } > "$T/deny.sh"
+out=$(bash "$T/deny.sh" 2>"$T/err"); expect "deny refuses with a text of 200000 characters" deny "$out" $?
+n=$(printf '%s' "$out" | jq '.hookSpecificOutput.permissionDecisionReason | length')
+[ "$n" = 200000 ] && ok "and gives the whole text" || no "and gives ${n:-none} characters of it"
+
 echo "trouble inside the critic's check:"
 # A copy whose check raises an error: the critic's lines go unjudged, and every other check still runs.
 boom="$T/boom"; sed 's/def fault($prompt):/def fault($prompt): error("boom") |/' "$HOOK" > "$boom"; chmod +x "$boom"
