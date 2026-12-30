@@ -55,8 +55,6 @@ class Server:
 
     reader_seconds = 10     # for the reader to end, once the client is gone
 
-    reader_seconds = 10     # for the reader to end, once the client is gone
-
     def __init__(self, wl_copy=True):
         self.dir = Path(tempfile.mkdtemp(prefix="tc-"))
         self.got = self.dir / "got"
