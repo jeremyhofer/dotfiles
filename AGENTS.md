@@ -117,6 +117,8 @@ No task runner beyond Nx; the commands are plain.
   `sh setup/overlay-doctor` after adding a target; it reports a collision with the layer it can see.
 - **Edit the source, never the deployed copy**; the next apply overwrites it.
 - **New tools and suites are Python, not shell.** `tests/test-no-new-shell.py` refuses a shell script under `home/private_dot_local/bin/` or `tests/` that is not on `tests/shell-allowlist.txt`; a port deletes its line there.
+- **A test makes no new program file, unless the file itself is what it tests.** macOS checks each one
+  at its first run, one at a time. `tests/stand_in.py` has the form to use and its exceptions.
 - **A change an adopted machine must act on gets a `CHANGELOG.md` entry**, marked ACTION when a
   private layer has to change, in the same commit. A change that adds a seam (a config file a tool
   reads, a skill that reads a domain fragment) also updates `docs/reference/private-layer.md`. A new
