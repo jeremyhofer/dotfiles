@@ -1139,6 +1139,10 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    echo "== 16 commands of the layer that apply it"; [ -z "$o" ] || grep -rnIE --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules 'chezmoi-overlay([[:space:]]+[^|;&[:space:]]+)*[[:space:]]+apply' "$o"
    echo "== 17 login places that are here, names only"
    grep -v '^#' "$b/setup/login-places" | while IFS="$(printf '\t')" read -r p n; do [ -n "$p" ] && [ -e "$HOME${p#"~"}" ] && echo "$p ($n)"; done
+   echo "== 18 files in the base's checkout that would land by mistake"; git -C "$b" -c core.quotePath=false ls-files --others -- home | grep -v __pycache__/
+   echo "== 19 lists of Homebrew's own places"; for f in .homebrew/Brewfile .Brewfile; do [ -e "$HOME/$f" ] && echo "~/$f"; done
+   echo "== 20 places of the layer that may name an old place of the base"; [ -z "$o" ] || grep -rnIE --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules 'Brewfile|bootstrap-mac|share/chezmoi/' "$o"
+   echo "== 21 scripts that the layer's record names"; [ -z "$o" ] || chezmoi-overlay state get-bucket --bucket=scriptState | grep -c runAt
    EOF
    ```
 
@@ -1146,7 +1150,10 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    - This section fits a base whose deployed head is a commit dated before 2026-12-14. `git -C ~/.local/share/chezmoi show -s --format=%cs COMMIT` prints that date, with the deployed head in place of `COMMIT`. First read any entries between that commit and 2026-12-14. If the commit is dated 2026-12-14 or after it, skip this section and read the entries after your commit.
    - Under 8, a line names a worktree or clone that holds chezmoi data. The apply is refused until it has moved.
    - Under 9, Python must be 3.11 or newer for the `pre-commit` rebuild. The new Brewfile brings `uv` and Vale.
-   - Headings 10 to 17 ask what the newer entries need, and each command there only reads. `--version` prints a version. `grep` and `find` read the layer's source, two deployed files and the pulled list of login places. `ls` and `[ -e ]` ask only whether a path is there. From 11 on, nothing under a heading means that none was found.
+   - Headings 10 to 21 ask what the newer entries need, and each command there only reads. `--version` prints a version. `grep` and `find` read the layer's source, two deployed files and the pulled list of login places. `ls` and `[ -e ]` ask only whether a path is there. `git ls-files` lists names. From 11 to 20, nothing under a heading means that none was found.
+   - Under 18, each line is a file that Git ignores or doesn't track. chezmoi would deploy it to the home folder. Part 2, step 1 moves it out.
+   - Under 19, the base's apply replaces `~/.homebrew/Brewfile` on a Mac. If only `~/.Brewfile` is there, `brew bundle --global` reads the base's file from then on.
+   - Under 21, a number above 0 means that the base's apply takes the layer for installed. If it is 0, the base's apply applies the layer too, once. Read `chezmoi-overlay diff` first, and apply the base only if the user wants those changes as well.
    - On a Mac without Apple's command line tools, `/usr/bin/python3` opens an install window. So the block doesn't start it there, and says so. `xcode-select --install` installs them, and the user decides that.
    - Under 10, a `/usr/bin/python3` older than 3.11 calls for the install of part 3, step 4. Only where `nightlyAudit = true`: the nightly test needs Git 2.45. Below that it tests nothing and alerts (2026-12-28, "the nightly run tests the commit last applied"). `git --version` shows it.
 3. Search the projects, in the folder that holds them. Set `root` to it. Give each kept-out folder as a full path in `skip1` and `skip2`, or leave them empty. For a third, add one more `-o -path` with its path.
@@ -1178,7 +1185,7 @@ Where there is no private layer, do step 1 and go to part 3.
 
    ```sh
    keep=~/dotfiles-before; mkdir -m 700 "$keep" && ( cd ~ && : > "$keep/list" &&
-     for f in .claude/settings.json .claude/agents .config/chezmoi/chezmoi.toml .config/chezmoi/overlay/chezmoi.toml .config/fleet-canonicals/config .config/kb/config.toml Devel/mani.yaml; do
+     for f in .claude/settings.json .claude/agents .config/chezmoi/chezmoi.toml .config/chezmoi/overlay/chezmoi.toml .config/fleet-canonicals/config .config/kb/config.toml Devel/mani.yaml .homebrew/Brewfile .Brewfile; do
        if [ -e "$f" ]; then printf '%s\n' "$f" >> "$keep/list"; fi
      done
      tar -cf "$keep/files.tar" -T "$keep/list" &&
@@ -1187,6 +1194,15 @@ Where there is no private layer, do step 1 and go to part 3.
 
    - If the folder exists already and "saved" was printed for it, go on. The first copy is the good one, so don't save again.
    - If the folder exists and "saved" never printed, give the folder another name and run the block again.
+   - **Only where heading 18 names a file:** the user moves it out of the base's checkout, with this block. Nothing is deleted. Right: the last line is "no stray file is left".
+
+     ```sh
+     ( cd ~/.local/share/chezmoi && s=~/dotfiles-before/stray &&
+       stray() { git -c core.quotePath=false ls-files --others -- home | grep -v __pycache__/; }
+       stray | while IFS= read -r f; do mkdir -p "$s/$(dirname "$f")" && mv "$f" "$s/$f"; done
+       [ -z "$(stray)" ] && echo "no stray file is left" )
+     ```
+   - **Only where heading 19 names `~/.homebrew/Brewfile`:** its copy is in `files.tar` now. Move its lines to `dot_dotlocal/Brewfile.role` of the private layer, in step 2.
 2. Make a branch in the private layer's checkout, `~/.local/share/chezmoi-overlay`. Make only the changes that part 1's output calls for:
    - **A folder is kept out:** the skip file for the grants check, one path on a line (2026-12-22, "sandbox-grants check skips the folders a domain lists").
    - **`kbDomain`, `canonicalContext`, `KB_ROOT` or `fleet-repo link` under 3, 4 or 6:** the seats move off `kb`, and each gets a role and a duties file (2026-12-18). `canonicalDefaults:` may hold the values that all seats share.
@@ -1225,7 +1241,11 @@ Where there is no private layer, do step 1 and go to part 3.
    - **Only where heading 13 shows a plain `fleet-decl` call:** write it as `"${FLEET_DECL_CMD:-fleet-decl}"` (2026-12-27, the entry on a first install).
    - **Only where heading 14 shows a line:** in that copy of the trust script, replace the two `py=` lines and `exec "$py" "$tool"` with `exec "$tool"` (2026-12-28, "installed Python tools start with the system's Python").
    - **Only where heading 15 names a hook that ends with 0 after a failed push:** let it exit 3 there (2026-12-27, "an alert that reached no phone"). The new base must be applied first, since an older one calls such a hook twice. Where the layer doesn't deploy the hook, the user changes it after part 3, step 7.
-   - **Only where a command of the user's own runs both applies** (heading 16 shows the layer's). Ask about one kept elsewhere. A broken settings fragment now fails the base's apply first. The command runs `DOTFILES_LAYER_FOLLOWS=1 chezmoi apply`, then `chezmoi-overlay apply`, then `python3 "$(chezmoi source-path)/tests/apply-suites.py" settings`. Where that check fails, it runs `chezmoi apply ~/.claude/settings.json`, then the check again, and exits with its status (2026-12-25, the entry on a first install).
+   - **Only where heading 20 shows an old place of the base:** mend it in this branch (2026-12-29, "all that chezmoi reads moves into `home/`"). The layer itself stays in its old form, and works.
+     - The base's list is `~/.homebrew/Brewfile`, and the first installer is `setup/bootstrap-mac.sh`.
+     - A program that needs the base's checkout asks `chezmoi git -- rev-parse --show-toplevel`. A path to `setup/` or `tests/` below it is right as it is.
+     - Until part 3, step 7 is done, `~/.homebrew/Brewfile` isn't there or is the old list. So run no mended program before that.
+   - **Only where a command of the user's own runs both applies** (heading 16 shows the layer's). Ask about one kept elsewhere. A broken settings fragment now fails the base's apply first. The command runs `DOTFILES_LAYER_FOLLOWS=1 chezmoi apply`, then `chezmoi-overlay apply`, then `b=$(chezmoi git -- rev-parse --show-toplevel) && python3 "$b/tests/apply-suites.py" settings`. That entry gives an older form of the last one, which no longer finds the file. Where that check fails, it runs `chezmoi apply ~/.claude/settings.json`, then the check again, and exits with its status (2026-12-25, the entry on a first install).
 3. Show the user the whole diff. When the user says yes, commit it, and fast-forward the layer's `main` to it. Part 3 applies `main`.
 
 #### Part 3. The apply
@@ -1235,7 +1255,7 @@ The user runs each command, in a terminal and not in a session. The session give
 1. Park or close every other session. An apply replaces tools that they use.
 2. Pull the base once more: `git -C ~/.local/share/chezmoi pull --ff-only`. If it brings a new changelog entry marked ACTION, read that first.
 3. Make both configs again: `chezmoi init`, then `chezmoi-overlay init`. Put the `startFile*` values, and `claudeHooks = false` where only managed hooks run, under `[data]` in `~/.config/chezmoi/chezmoi.toml`. Then run `chezmoi init` once more. Right: the file keeps the values.
-4. `brew bundle --file ~/.local/share/chezmoi/Brewfile`. Right: it ends with "complete". Then open a new terminal.
+4. On a Mac, `brew bundle --file ~/.local/share/chezmoi/home/dot_homebrew/Brewfile`. That is the pulled list. Right: it ends with "complete". Then open a new terminal.
 
    **Only where `/usr/bin/python3 --version` is older than 3.11** (part 1, heading 10): install mise's Python 3.15 now, before the apply. Without it, the new tools that read TOML refuse to run after the apply (2026-12-25, "nine tools start with the system's Python"). Right: the last line is the path of that Python. If `ls` finds nothing, as where `mise` is missing, stop and report it.
 
@@ -1252,7 +1272,7 @@ The user runs each command, in a terminal and not in a session. The session give
 6. Check from the pulled source:
 
    ```sh
-   ~/.local/share/chezmoi/private_dot_local/bin/executable_fleet-decl --check
+   ~/.local/share/chezmoi/home/private_dot_local/bin/executable_fleet-decl --check
    sh ~/.local/share/chezmoi/setup/overlay-doctor --machine
    ```
 
@@ -1307,7 +1327,7 @@ When to go back, and when not:
 - If one piece is broken, propose to switch it off, and report it.
 - If commits, sessions or the shell don't work, go back.
 
-An apply of the old commit is not enough. It leaves 112 new files on a Mac, and one more for each of `nightlyAudit` and `miseActive` that is on. In `~/.claude/settings.json` it leaves the base's fixed compaction window of 400,000 tokens, and it can leave the 55 new deny rules. Two faults follow: a session can't commit in a project that uses `pre-commit`, and an old `context-cap-percent` makes sessions compact too early.
+An apply of the old commit is not enough. It leaves 113 new files on a Mac, and one more for each of `nightlyAudit` and `miseActive` that is on. In `~/.claude/settings.json` it leaves the base's fixed compaction window of 400,000 tokens, and it can leave the 57 new deny rules. Two faults follow: a session can't commit in a project that uses `pre-commit`, and an old `context-cap-percent` makes sessions compact too early.
 
 So the steps are:
 
@@ -1330,6 +1350,13 @@ So the steps are:
    ```
 
    If Git refuses because of uncommitted changes, stop and commit them on a branch first.
+
+   Then move a leftover `home/` of the base's checkout aside. Git leaves ignored files there, and the old version would make a folder `~/home` from them. Right: it prints "moved aside" or "no leftover".
+
+   ```sh
+   h=~/.local/share/chezmoi/home
+   if [ -e "$h" ]; then mv "$h" ~/dotfiles-before/leftover-home && echo "moved aside"; else echo "no leftover"; fi
+   ```
 4. Apply the old version, in both layers. A warning that the config file template has changed is expected. Look first: `ls -A ~/.claude/standards ~/.claude/skills/kb-tier0-writes` must find no file, since the new version deleted them. If it finds one before the first command below has run, it was made since: move it into `~/dotfiles-before`. Then:
 
    ```sh
@@ -1357,7 +1384,7 @@ So the steps are:
      LC_ALL=C comm -23 "$keep/new" "$keep/old" > "$keep/leftover" && wc -l "$keep/leftover"
    ```
 
-   **If it doesn't print "listed", stop here.** A short list would move files that belong. Read `leftover`: it must name no file that the user made. Then:
+   **If it doesn't print "listed", stop here.** A short list would move files that belong. Read `leftover`: it must name no file that the user made. On a Mac it names `.homebrew/Brewfile`, which the new version wrote. If the user had one there before, step 6 puts it back. Then:
 
    ```sh
    while IFS= read -r f; do
@@ -1372,7 +1399,7 @@ So the steps are:
    tar -C ~ -xpf "$keep/files.tar"
    ```
 
-   It replaces the files that `~/dotfiles-before/list` names. Those are the Claude settings, the agents, both configs, the fleet config and record, and the `kb` config. Each edit made to one of them since the save is lost, a granted permission included.
+   It replaces the files that `~/dotfiles-before/list` names. Those are the Claude settings, the agents, both configs, the fleet config and record, and the `kb` config. The user's own Homebrew lists are among them too. Each edit made to one of them since the save is lost, a granted permission included.
 7. Restart the Claude daemon, at the machine and not over SSH: `claude daemon stop --any`. Then open a new terminal.
 8. Start each seat. The old tool may refuse a handoff that the new one placed. It dates that file by its first commit. If it does, record the file again: `fleet-canonicals handoff <seat> --set <its handoff file>`.
 9. Check: one commit in a repository of the user's own, one session, and `apply-status`.

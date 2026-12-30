@@ -7,7 +7,7 @@
 written, in a made-up home: the two that only look, and those that save, list, move aside and put back.
 A person pastes them on a machine where nothing else tests them, so this runs them with the system's own
 `tar`, `comm`, `cp`, `find` and shells, on Linux and macOS. `chezmoi`, `chezmoi-overlay` and `apply-status`
-are stand-ins. The blocks are read from the changelog or, once the section has moved, from its archive.
+are stand-ins; Git is the real one, on made-up checkouts. The blocks are read from the changelog or, once the section has moved, from its archive.
 
 On macOS the first block also asks the real `defaults` and reads the administrator's real rules. So a failure
 prints the name of the check alone, and never what a block printed.
@@ -21,6 +21,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from source_dir import source_path
 
 REPO = Path(__file__).resolve().parent.parent
 TITLE = "### Catching up from 2026-12-14 in one pass"
@@ -43,7 +45,7 @@ def section():
 
 def block(mark):
     """The one shell block that holds MARK, without its list indent."""
-    found = [re.sub(r"(?m)^   ", "", b) for b in re.findall(r"(?ms)^   ```sh\n(.*?)^   ```", section()) if mark in b]
+    found = [re.sub("(?m)^" + i, "", b) for i, b in re.findall(r"(?ms)^( {3}| {5})```sh\n(.*?)^\1```", section()) if mark in b]
     need(found, "no block holds: " + mark)
     return found[-1]
 
@@ -97,7 +99,7 @@ def test_the_first_look_prints_each_heading_and_the_rules_it_reads(home):
     text = block("== 1 the last apply")
     # As written first: on macOS this reads the real place, so only its headings are looked at.
     _code, out = home.run(text)
-    for n in range(1, 18):
+    for n in range(1, 22):
         need("== %d " % n in out, "look: heading %d is missing" % n)
     for key in ("allowManagedHooksOnly", "allowManagedPermissionRulesOnly", "managedSourcesBehavior", "sandbox"):
         need(re.search(r"(?m)^%s: \S" % key, out), "look: no profile line for " + key)
@@ -143,15 +145,22 @@ def under(out, n):
 
 def test_the_first_look_names_what_the_newer_entries_ask_about(home):
     home.tool("apply-status", "echo 'base deployed head abc'")
-    home.tool("chezmoi-overlay", '[ "$1" = source-path ] && echo "$HOME/layer src" || echo .dot/a')
+    home.tool("chezmoi-overlay", 'case "$1" in source-path) echo "$HOME/layer src";; state) cat "$HOME/state";; *) echo .dot/a;; esac')
+    home.put("state", "{}\n")
+    base = home.root / ".local/share/chezmoi"
     if sys.platform != "darwin":
         home.tool("defaults", "exit 1")
     home.put(".local/share/chezmoi/tests/apply-suites.py", "")
     home.put(".local/share/chezmoi/setup/login-places",
              "# a comment\n\n~/.npmrc\tnpm\n~/.config/absent/\tNothing\n~/A b/\tSpaced\n")
+    subprocess.run(["git", "init", "-q", str(base)], check=True)
+    home.put(".local/share/chezmoi/.gitignore", "*.log\n")
+    home.put(".local/share/chezmoi/home/dot_x", "tracked")
+    subprocess.run(["git", "-C", str(base), "add", "home/dot_x"], check=True)
     text = block("== 1 the last apply")
     _code, out = home.run(text)
-    for n in range(11, 17):
+    need(under(out, 21).split("\n")[0] == "0", "look: a layer with no record of a script isn't said")
+    for n in (*range(11, 17), 18, 19, 20):
         need(not under(out, n).strip(), "look: heading %d found something in a home that has nothing" % n)
     need("nightlyAudit: not set" in under(out, 10), "look: an unset nightlyAudit is not said")
     home.put(".config/chezmoi/chezmoi.toml", "[data]\n    nightlyAudit = true\n")
@@ -164,6 +173,13 @@ def test_the_first_look_names_what_the_newer_entries_ask_about(home):
     home.put(".config/dotfiles/alert", "HIDDEN")
     home.put(".npmrc", "HIDDEN")
     home.put("A b/x", "HIDDEN")
+    for name in ("new", "old.log", "__pycache__/x.pyc", "a b"):
+        home.put(".local/share/chezmoi/home/" + name, "HIDDEN")
+    home.put(".local/share/chezmoi/other.log", "HIDDEN")
+    home.put(".homebrew/Brewfile", "HIDDEN")
+    home.put(".Brewfile", "HIDDEN")
+    home.put("layer src/bin/brews", 'brew bundle --file "$HOME/.local/share/chezmoi/Brewfile"\n')
+    home.put("state", '"runAt": "x"\n"runAt": "y"\n')
     for skipped in (".claude", "node_modules"):
         for name in (".chezmoiexternal.toml", "hook", "trust", "both"):
             home.put("layer src/%s/%s" % (skipped, name),
@@ -179,6 +195,11 @@ def test_the_first_look_names_what_the_newer_entries_ask_about(home):
     for n, what in ((11, "/home/.chezmoiexternal.toml"), (12, "exec hook-launcher"), (13, "fleet-decl canonicals"),
                     (14, 'exec "$py" "$tool"'), (15, "/.config/dotfiles/alert"), (16, "chezmoi-overlay --no-pager apply")):
         need(what in under(out, n), "look: heading %d misses its find" % n)
+    need(sorted(under(out, 18).split("\n")[:-1]) == ["home/a b", "home/new", "home/old.log"],
+         "look: the wrong files that would land by mistake")
+    need(under(out, 19).split("\n")[:2] == ["~/.homebrew/Brewfile", "~/.Brewfile"], "look: Homebrew's own lists are missing")
+    need("layer src/bin/brews" in under(out, 20) and "/.claude/" not in under(out, 20), "look: the wrong old places")
+    need(under(out, 21).split("\n")[0] == "2", "look: the layer's record was not counted")
     need("/.git/" not in under(out, 11), "look: Git's own folder was searched")
     need(under(out, 17).split("\n")[:2] == ["~/.npmrc (npm)", "~/A b/ (Spaced)"], "look: the wrong login places")
     need("HIDDEN" not in out, "look: the content of a file was printed")
@@ -238,9 +259,49 @@ def test_the_doctor_before_the_apply_says_its_exit_status(home):
     need("exit 1" in out, "doctor: a layer that lacks a file did not show its exit status")
 
 
+def test_a_stray_file_of_the_checkout_is_moved_out_and_no_other(home):
+    base = home.root / ".local/share/chezmoi"
+    subprocess.run(["git", "init", "-q", str(base)], check=True)
+    for name in ("home/dot_x", "home/a b/n\u00e9w.log", "home/__pycache__/x.pyc", "other.log"):
+        home.put(".local/share/chezmoi/" + name, name)
+    home.put(".local/share/chezmoi/.gitignore", "*.log\n")
+    subprocess.run(["git", "-C", str(base), "add", "home/dot_x"], check=True)
+    text = block("dotfiles-before/stray")
+    for _ in range(2):
+        code, out = home.run(text)
+        need(code == 0 and out.rstrip().endswith("no stray file is left"), "stray: it did not print its last line")
+    need(home.read("dotfiles-before/stray/home/a b/n\u00e9w.log"), "stray: the file was not kept")
+    for name, there in (("home/a b/n\u00e9w.log", False), ("home/dot_x", True), ("other.log", True)):
+        need((base / name).exists() == there, "stray: wrong place for " + name)
+
+
+def test_a_command_of_the_users_own_takes_the_check_from_the_checkouts_top():
+    line = re.search(r"python3 (\S+)/tests/apply-suites.py\" settings", section())
+    need(line and line.group(1) == '"$b' and "b=$(chezmoi git -- rev-parse --show-toplevel) && python3" in section(),
+         "own command: tests/ is not taken from the checkout's top")
+
+
+def test_each_file_of_the_checkout_that_a_command_opens_is_there():
+    named = set(re.findall(r"~/\.local/share/chezmoi/([\w./-]*\w)", section()))
+    need({source_path("dot_homebrew/Brewfile"), source_path("private_dot_local/bin/executable_fleet-decl")} <= named,
+         "places: the Brewfile or fleet-decl isn't named below home/")
+    need(not [n for n in named if not (REPO / n).exists()], "places: a file that isn't in the checkout is named")
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh"])
+def test_a_leftover_folder_of_the_checkout_is_moved_aside(home, shell):
+    home.put(".local/share/chezmoi/home/dot_x/old.log", "x")
+    home.put("dotfiles-before/list")
+    text = block("leftover-home")
+    for said in ("moved aside", "no leftover"):
+        code, out = home.run(text, shell)
+        need(code == 0 and out.strip() == said, "leftover folder: it did not print: " + said)
+    need(home.read("dotfiles-before/leftover-home/dot_x/old.log") == "x", "leftover folder: not kept")
+
+
 OLD = [".zshrc", ".local/bin/kb", ".claude/settings.json"]
 NEW = [".zshrc", ".claude/settings.json", ".claude/agents/builder.md", ".claude/agents/critic.md", ".local/bin/asks",
-       "Library/A b/x"]
+       "Library/A b/x", ".homebrew/Brewfile"]
 
 
 @pytest.fixture
@@ -252,6 +313,7 @@ def saved(home):
     home.put(".claude/agents/builder.md", "THEIRS")
     home.put(".config/chezmoi/chezmoi.toml", "c")
     home.put(".config/kb/config.toml", "kb")
+    home.put(".homebrew/Brewfile", "MINE")
     home.put(".local/share/chezmoi/CHANGELOG.md", "steps")
     home.put("Devel/real.yaml", "record")
     (home.root / "Devel/mani.yaml").symlink_to("real.yaml")
@@ -286,7 +348,7 @@ def test_going_back_moves_aside_only_what_is_new_and_puts_the_saved_files_back(s
     code, out = saved.run(block('old.base" &&'))
     need(code == 0 and "listed" in out, "list of the old version: it did not print listed")
     saved.run(block("while IFS"))
-    for name in (".claude/agents/critic.md", ".local/bin/asks", "Library/A b/x", ".dot/new"):
+    for name in (".claude/agents/critic.md", ".local/bin/asks", "Library/A b/x", ".dot/new", ".homebrew/Brewfile"):
         need(saved.read(name) is None, "move aside: still in place: " + name)
         need(saved.read("dotfiles-before/leftover-files/" + name) == "new", "move aside: not kept: " + name)
     need(saved.read(".zshrc") == "old", "move aside: a file of both versions was moved")
@@ -294,7 +356,7 @@ def test_going_back_moves_aside_only_what_is_new_and_puts_the_saved_files_back(s
     code, _out = saved.run(block("tar -C ~"))
     need(code == 0, "put back: tar failed")
     for name, text in ((".claude/settings.json", "SAVED"), (".claude/agents/builder.md", "THEIRS"),
-                       (".config/kb/config.toml", "kb"), ("Devel/mani.yaml", "record"), (".local/bin/kb", "old"),
+                       (".config/kb/config.toml", "kb"), ("Devel/mani.yaml", "record"), (".local/bin/kb", "old"), (".homebrew/Brewfile", "MINE"),
                        ("dotfiles-before/CHANGELOG.md", "steps")):
         need(saved.read(name) == text, "put back: wrong content: " + name)
     need((saved.root / "Devel/mani.yaml").is_symlink(), "put back: the record is no longer a link")

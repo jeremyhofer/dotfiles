@@ -332,7 +332,7 @@ test-worktree-removable.py          home/private_dot_local/bin/executable_worktr
 # name the changelog, so an edit to it re-runs none of the tools' other suites.
 test-changelog-rehearsal.py         CHANGELOG*.md home/private_dot_local/bin/executable_fleet-canonicals home/private_dot_local/bin/executable_repo-read
 test-changelog-entries.py           CHANGELOG*.md tests/test-sandbox-lock.py
-test-catching-up-section.py         CHANGELOG*.md
+test-catching-up-section.py         CHANGELOG*.md tests/source_dir.py
 test-seeing-points.py               docs/reference/private-layer.md docs/reference/architecture.md
 test-nested-data-cli.py             tests/apply-suites.py
 # The chezmoi on the machine, pinned: it skips a worktree under a dot folder (the guard above relies on it). `chezmoi --version` is an Nx runtime input of every suite, so an upgrade re-runs it.
@@ -470,6 +470,7 @@ test-mise-base.py                   home/dot_config/mise/** home/.chezmoiscripts
 test-first-install.py             home/.chezmoi.toml.tmpl home/.chezmoiscripts/run_once_before_deploy-layer-fragment.sh.tmpl home/.chezmoiscripts/run_once_after_setup-overlay.sh.tmpl tests/apply-suites.py tests/post-apply.sh tests/seed-uv-cache.py home/private_dot_local/bin/executable_apply-status home/private_dot_local/bin/executable_repo-read tests/source_copy.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example CHANGELOG.md docs/reference/private-layer.md home/dot_claude/modify_settings.json.tmpl home/private_dot_local/bin/executable_chezmoi-overlay
 refs test-first-install.py          home/private_dot_local/bin/executable_fleet-decl
 refs test-catching-up-section.py     setup/login-places setup/overlay-doctor
+tree test-catching-up-section.py     home/dot_homebrew/Brewfile home/private_dot_local/bin/executable_fleet-decl setup/** tests/apply-suites.py
 test-update-refusal.py             home/.chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md
 test-apply-database-stop.py         tests/test-apply-database-stop.py
 test-mise-literals.py               home/.chezmoidata.yaml home/.chezmoiignore
