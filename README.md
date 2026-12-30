@@ -67,7 +67,7 @@ what each one costs, and the choices I reversed.
 | Editor | Neovim on LazyVim, with diagram, PDF and LaTeX rendering |
 | Git | delta, shared defaults, and hooks that run in every repository: a secret scan, the leak guard, an American-spelling check, a repository's own tracked gates, and a co-author trailer for commits an AI agent made |
 | Claude Code | a start file of numbered rules that every session loads, a settings merge that coexists with the app writing the same file, sandbox grants for the base's own tools, a status line, and about thirty skills loaded on demand |
-| Tools | about seventy: linters for docs, comments, decision records, agent context files and work registers, doctors for a machine's private layer, git hooks and agent memory, and worktree and checkout helpers. The full list is [`dot_claude/tooling.md`](dot_claude/tooling.md) |
+| Tools | about seventy. Linters for docs, comments, decision records, agent context files and work registers. Doctors for a machine's private layer, git hooks and agent memory. Worktree and checkout helpers. The full list is [`home/dot_claude/tooling.md`](home/dot_claude/tooling.md) |
 | Tests | a suite per tool and script, run on every commit that touches one and around every apply |
 
 Most tools are Python 3, standard library only, and none starts through `uv`, whose cache a
@@ -83,7 +83,7 @@ shrinks.
 - Python 3, `uv`, and the Node version [`mise.toml`](mise.toml) pins, for the test suites. Until
   they are installed, an apply skips the suites and says so.
 
-On a Mac, `sh setup/bootstrap-mac.sh` installs the rest from the [`Brewfile`](Brewfile), and Python 3 is the
+On a Mac, `sh setup/bootstrap-mac.sh` installs the rest from the [`Brewfile`](home/dot_homebrew/Brewfile), and Python 3 is the
 system's own `python3`. On Arch:
 
 ```sh
@@ -143,10 +143,10 @@ Most pieces are plain files you can read and copy without chezmoi.
 | --- | --- | --- |
 | A public base and a private layer as two repositories | publishing your config without leaking it | [`architecture.md`](docs/reference/architecture.md), [`overlay-skeleton/`](overlay-skeleton/) |
 | Tests that gate every apply, cached so they stay fast | a broken change is refused before it's written | [`tests/`](tests/), `tests/pre-apply.sh` |
-| Git hooks configured once in `~/.gitconfig` | a secret scan in every repository, fresh clones included | [`dot_gitconfig`](dot_gitconfig) |
-| A leak guard for your own private vocabulary | internal names and ids staying out of public repositories | `private_dot_local/bin/executable_leak-guard` |
-| Merging into a file an app also writes | keeping your keys in a file the app rewrites at runtime | [`dot_claude/modify_settings.json.tmpl`](dot_claude/modify_settings.json.tmpl) |
-| Agent rules as one versioned start file, filled and switched per machine by data | the same agent rules on every machine | [`.chezmoitemplates/claude-start-file.md`](.chezmoitemplates/claude-start-file.md) |
+| Git hooks configured once in `~/.gitconfig` | a secret scan in every repository, fresh clones included | [`home/dot_gitconfig`](home/dot_gitconfig) |
+| A leak guard for your own private vocabulary | internal names and ids staying out of public repositories | `home/private_dot_local/bin/executable_leak-guard` |
+| Merging into a file an app also writes | keeping your keys in a file the app rewrites at runtime | [`home/dot_claude/modify_settings.json.tmpl`](home/dot_claude/modify_settings.json.tmpl) |
+| Agent rules as one versioned start file, filled and switched per machine by data | the same agent rules on every machine | [`home/.chezmoitemplates/claude-start-file.md`](home/.chezmoitemplates/claude-start-file.md) |
 | A changelog of actions, not commits | a machine that knows what it has to do after a pull | [`CHANGELOG.md`](CHANGELOG.md) |
 
 [`replacing-your-own-tooling.md`](docs/reference/replacing-your-own-tooling.md) covers moving your
@@ -166,18 +166,21 @@ own tooling over one job at a time.
 ## Repository map
 
 ```text
-dot_*  private_dot_local/   deployed to ~ (chezmoi source-state names), the tools in private_dot_local/bin/
-private_Library/            macOS LaunchAgents for the base's background services
-run_*                       steps chezmoi runs before and after writing the files
-.chezmoitemplates/          shared template fragments, named <topic>.<scope>
-.chezmoidata/               data the templates read, such as the base's sandbox grants
-docs/                       architecture, reference, and the decisions behind the setup
-setup/                      adoption and audit tools, run from the checkout
-overlay-skeleton/           what a new private layer starts from
-tests/                      the suites, tests/apply-suites.py runs them, tests/coverage.map maps them
-tools/nx/  nx.json          how Nx turns each suite into a cached task
-mise.toml  package.json     the Node pin, and Nx
-loops/                      workloads for timing the edit-and-test loop (loop-time)
+home/                         all that chezmoi reads and deploys to ~, named by .chezmoiroot
+home/dot_*                    dotfiles, under chezmoi's source-state names
+home/private_dot_local/bin/   the tools
+home/private_Library/         macOS LaunchAgents for the base's background services
+home/dot_homebrew/Brewfile    the macOS package list
+home/.chezmoiscripts/         steps chezmoi runs before and after writing the files
+home/.chezmoitemplates/       shared template fragments, named <topic>.<scope>
+home/.chezmoidata/            data the templates read, such as the base's sandbox grants
+docs/                         architecture, reference, and the decisions behind the setup
+setup/                        adoption and audit tools, run from the checkout
+overlay-skeleton/             what a new private layer starts from
+tests/                        the suites, tests/apply-suites.py runs them, tests/coverage.map maps them
+tools/nx/  nx.json            how Nx turns each suite into a cached task
+mise.toml  package.json       the Node pin, and Nx
+loops/                        workloads for timing the edit-and-test loop (loop-time)
 ```
 
 ## Built with

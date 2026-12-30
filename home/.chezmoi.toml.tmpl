@@ -15,7 +15,7 @@
        (mkcert's CA added to the trust stores) and nightlyAudit (the base's suites run uncached
        each night by a macOS LaunchAgent) are invasive, so they are off until a machine turns them
        on. alacrittyConfig, imageBump, trustCheck (overlay-doctor's Tier W) and
-       installFoundation (bootstrap-mac.sh installs Xcode's tools and Homebrew) are on until a machine
+       installFoundation (setup/bootstrap-mac.sh installs Xcode's tools and Homebrew) are on until a machine
        turns them off, and so is claudeHooks (the base's Claude Code hooks, which a machine whose
        managed settings allow only managed hooks turns off); those read hasKey, because sprig's
        `default` treats false as empty.
@@ -53,7 +53,7 @@
 {{- $miseStrict := get . "miseStrict" | default false -}}
 {{- /* claudeWorktrees is never prompted either: true moves where worktrunk nests a standard clone's
        new worktrees from <repo>/.worktrees/<branch> to <repo>/.claude/worktrees/<branch>, through
-       the one partial .chezmoitemplates/worktrunk.worktree-dir (worktrunk's base.toml default, and
+       the one partial home/.chezmoitemplates/worktrunk.worktree-dir (worktrunk's base.toml default, and
        ~/.config/worktrunk/worktree-dir, which wt-config-gen and fleet-repo read). Turn it on per
        machine by editing the generated config, then apply. It stays false everywhere until the
        domain's probe cases for the new location pass; before a machine turns it on, each repository
@@ -62,7 +62,7 @@
        it with `get`, so a config generated before it existed reads as false. */ -}}
 {{- $claudeWorktrees := get . "claudeWorktrees" | default false -}}
 {{- /* The startFile* values fill and switch lines of the start file, the rules every Claude Code
-       session is to load (.chezmoitemplates/claude-start-file.md). Never prompted, carried forward here,
+       session is to load (home/.chezmoitemplates/claude-start-file.md). Never prompted, carried forward here,
        and written out with their defaults; docs/reference/private-layer.md ("The start file") says
        what each does. The partial reads them with `get`, so an older config reads as the defaults. */ -}}
 {{- $startFileSkip := get . "startFileSkip" | default list -}}

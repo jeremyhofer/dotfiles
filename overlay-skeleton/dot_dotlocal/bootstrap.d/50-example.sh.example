@@ -1,5 +1,5 @@
 #!/bin/sh
-# A post-chezmoi bootstrap stage. The base's bootstrap-mac.sh runs ~/.dotlocal/bootstrap.d/*.sh
+# A post-chezmoi bootstrap stage. The base's setup/bootstrap-mac.sh runs ~/.dotlocal/bootstrap.d/*.sh
 # in lexical order AFTER chezmoi has applied. Number your files (10-, 20-, 30-, ...) to order them.
 #
 # Contract: POSIX sh, idempotent (safe to re-run), takes no args, exits non-zero ONLY on hard

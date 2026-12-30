@@ -30,7 +30,7 @@ Read tool, since an `Edit` rule can refuse a command that only reads, such as `s
 
 ## Why `~/.claude/settings.json` is managed by a `modify_` script
 
-The right way to manage it is as a chezmoi **`modify_` script** (`dot_claude/modify_settings.json.tmpl`
+The right way to manage it is as a chezmoi **`modify_` script** (`home/dot_claude/modify_settings.json.tmpl`
 in the chezmoi source), not as a normal managed file.
 
 The reason is that **Claude Code writes to this file at runtime**: `/model` writes `model`, `/config`

@@ -588,7 +588,6 @@ PLACED = {
     "setup/bootstrap-mac.sh": "asks if chezmoi's own default place holds a clone, and pulls it; it opens no file there",
     source_path("private_dot_local/bin/executable_hook-doctor"): "names the checkout's top alone, for git",
     source_path("private_dot_local/bin/executable_sandbox-route-scan"): "names the checkout's top alone, for a walk",
-    "overlay-skeleton/dot_dotlocal/Brewfile.role.example": "a comment that gives a command",
     "overlay-skeleton/opt-in/dot-githooks-pre-commit.example": "BASE_SRC names another; it opens setup/, at the top",
 }
 

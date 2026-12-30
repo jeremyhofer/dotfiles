@@ -1,10 +1,10 @@
 # The sandbox grants this base's own tools need: one row per tool and grant, with the reason beside it.
 # chezmoi reads this file into the template data as .sandboxGrants. Three templates render it:
 #
-#   dot_claude/modify_settings.json.tmpl       puts every row with inSession = true into
+#   home/dot_claude/modify_settings.json.tmpl       puts every row with inSession = true into
 #                                               ~/.claude/settings.json, joined with the domain's own
 #                                               grants (the merge script's header: SANDBOX GRANTS);
-#   private_dot_local/share/dotfiles/sandbox-grants.json.tmpl
+#   home/private_dot_local/share/dotfiles/sandbox-grants.json.tmpl
 #                                               a JSON copy, which `sandbox-grants check` reads at run
 #                                               time to tell whether the live settings hold every row;
 #   run_after_create-sandbox-grant-dirs.sh.tmpl creates each in-session write directory, because on
@@ -105,7 +105,7 @@ inSession = true
 tool = "fleet-exchange"
 kind = "write"
 value = "~/.local/state/fleet-exchange"
-reason = "The hand-off area one seat writes for another; dot_config/user-tmpfiles.d/claude-scratch.conf creates it and ages its files out after 7 days."
+reason = "The hand-off area one seat writes for another; home/dot_config/user-tmpfiles.d/claude-scratch.conf creates it and ages its files out after 7 days."
 inSession = true
 
 # --- in a session: other base tools ---------------------------------------------------------------
@@ -165,14 +165,14 @@ inSession = true
 tool = "xdg-cache"
 kind = "write"
 value = "~/.cache"
-reason = "The session scratch tree (claude-scratch-hook, loop-time), uv's cache for `uv run --script` suites, Playwright's browsers for ui-shot, and mise's cache. One grant for the directory they share. The base denies writes under it to four of the folders whose content a program later runs or installs outside the sandbox (dot_claude/modify_settings.json.tmpl, DENY RULES)."
+reason = "The session scratch tree (claude-scratch-hook, loop-time), uv's cache for `uv run --script` suites, Playwright's browsers for ui-shot, and mise's cache. One grant for the directory they share. The base denies writes under it to four of the folders whose content a program later runs or installs outside the sandbox (home/dot_claude/modify_settings.json.tmpl, DENY RULES)."
 inSession = true
 
 [[sandboxGrants]]
 tool = "chezmoi-overlay"
 kind = "write"
 value = "~/.cache/chezmoi"
-reason = "The private instance's cache (~/.cache/chezmoi/overlay), beside the base's. An apply installs from both, so the base denies every session writes there (dot_claude/modify_settings.json.tmpl, DENY RULES). `chezmoi-overlay diff` and `status` run in a session without a write there."
+reason = "The private instance's cache (~/.cache/chezmoi/overlay), beside the base's. An apply installs from both, so the base denies every session writes there (home/dot_claude/modify_settings.json.tmpl, DENY RULES). `chezmoi-overlay diff` and `status` run in a session without a write there."
 inSession = false
 
 [[sandboxGrants]]

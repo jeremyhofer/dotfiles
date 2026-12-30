@@ -537,6 +537,9 @@ test-lazyvim-json.py                home/dot_config/nvim/create_lazyvim.json hom
 # --- the one name for the source folder: every test types no path of a deployed file -------------
 test-source-paths.py  tests/source_dir.py
 tree test-source-paths.py **
+# A text in use names each deployed file below home/. It reads every tracked file.
+test-text-places.py  tests/source_dir.py
+tree test-text-places.py **
 
 # --- the source folder itself: its entries, its scripts for each switch, the apply and the Git hooks
 test-source-root.py  .chezmoiroot home/.chezmoiscripts/** home/.chezmoiignore home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/** home/.chezmoitemplates/** home/private_dot_local/bin/** home/dot_config/** home/dot_homebrew/** home/dot_gitconfig setup/check-required-brew-tools tests/source_copy.py

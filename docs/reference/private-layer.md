@@ -21,7 +21,7 @@ Everything here is optional. A machine with only the base is a working, generic 
    `OVERLAY_SRC=<dir> sh setup/overlay-doctor`.
    Before the first apply the seats' manifest isn't deployed, so the doctor says that it was not
    checked. Check the source from the base checkout:
-   `FLEET_RECORD=<layer>/Devel/mani.yaml.tmpl python3 private_dot_local/bin/executable_fleet-decl --check`.
+   `FLEET_RECORD=<layer>/Devel/mani.yaml.tmpl python3 home/private_dot_local/bin/executable_fleet-decl --check`.
    Where the file holds a `{{` template action, render it first with `chezmoi execute-template`, and
    name the rendered copy instead.
 4. Make the layer a Git repository, commit it and push it to a private remote. Do this before the
@@ -193,12 +193,12 @@ because it names programs that each apply runs.
 | `alacrittyConfig` | `true` or `false`, never prompted; absent is `true` | Alacritty's config (`~/.config/alacritty`) deploys; `false` leaves it out |
 | `imageBump` | `true` or `false`, never prompted; absent is `true` | the `image-bump` tool deploys; `false` leaves it out |
 | `trustCheck` | `true` or `false`, never prompted; absent is `true` | `overlay-doctor` runs Tier W, the list of manifest directories whose Claude Code workspace trust nobody has accepted; `false` skips it unless `OVERLAY_DOCTOR_TRUST=1` is set |
-| `installFoundation` | `true` or `false`, never prompted; absent is `true` | `bootstrap-mac.sh` installs missing Xcode command-line tools and Homebrew; `false` makes it say what is missing and stop, for a managed machine that installs them its own way |
+| `installFoundation` | `true` or `false`, never prompted; absent is `true` | `setup/bootstrap-mac.sh` installs missing Xcode command-line tools and Homebrew. `false` makes it say what is missing and stop, for a managed machine that installs them its own way |
 | `sopsSecrets` | `true` or `false`, never prompted; absent is `true`; acts only where `miseActive` is `true` | mise loads SOPS-encrypted files with an age key: the base's SOPS drop-in (`~/.config/mise/conf.d/20-sops.toml`, which has mise decrypt through the external `sops`) deploys, and on Linux so do `sops-key-loader`, its login unit and `SOPS_AGE_KEY_FILE`. `false`, for a machine whose secrets come from another store, leaves all of them out, and `tests/test-mise-installed.py` skips its SOPS checks there. The base installs neither `age` nor `sops`; a domain that uses them installs them (its `Brewfile.role`, or the system package set) |
 | `slowSuiteCheck` | `true` or `false`, never prompted; absent is `true` | the nightly audit (`tests/apply-suites.py nightly`) fails a suite that took over 60 s uncached and that `tests/coverage.map` does not declare `slow`. The list is defined by the workstation's timings, so `false`, for a machine they do not describe, reports each such suite as a line naming this setting and fails nothing |
 | `miseStrict` | `true` or `false`, never prompted; absent is `false`; acts only where `miseActive` is `true` | the base's strict mise setup (`~/.config/mise/conf.d/30-strict.toml`: a missing version fails, no system fallback, three paranoid categories) deploys, and `tests/test-mise-strict.py` checks at every apply that it is on and behaves. The base recommends it and turns it on nowhere; see [mise's strict setup](#mises-strict-setup) |
 | `claudeWorktrees` | `true` or `false`, never prompted; absent is `false` | where worktrunk nests a standard clone's new worktrees: `<repo>/.claude/worktrees/<branch>` when `true`, else `<repo>/.worktrees/<branch>`. It sets the default in `~/.config/worktrunk/base.toml` and the one-line `~/.config/worktrunk/worktree-dir` that `wt-config-gen` and `fleet-repo` read, and a change to it re-runs `wt-config-gen` at the apply. Off by default; what turning it on involves (each repository's `.gitignore`, the machine's own check, moving existing worktrees) is in [repository-layouts.md](repository-layouts.md#where-the-worktrees-go) |
-| `claudeHooks` | `true` or `false`, never prompted; absent is `true` | the settings merge wires the base's Claude Code hooks. `false` is for a machine whose managed settings allow only managed hooks. Claude Code ignores every personal hook there. The merge then wires none, and takes out those an earlier apply left. The start file says what a session does in their place. `overlay-doctor` prints the route for each (`dot_claude/tooling-reference.md`, "Without Claude Code hooks"). A private layer's own hooks are its to leave out. The doctor names each one still wired, or counts those whose command shows no program |
+| `claudeHooks` | `true` or `false`, never prompted; absent is `true` | the settings merge wires the base's Claude Code hooks. `false` is for a machine whose managed settings allow only managed hooks. Claude Code ignores every personal hook there. The merge then wires none, and takes out those an earlier apply left. The start file says what a session does in their place. `overlay-doctor` prints the route for each (`home/dot_claude/tooling-reference.md`, "Without Claude Code hooks"). A private layer's own hooks are its to leave out. The doctor names each one still wired, or counts those whose command shows no program |
 | `startFileSkip` | list of line numbers, 1 to 33, never prompted; absent is empty | those lines leave the start file on this machine; see [The start file](#the-start-file) |
 | `startFileGoal` | one or two sentences, never prompted; absent is empty | replaces line 4 of the start file, which says how the user wants to be worked with |
 | `startFileDecisionsDir` | a folder, never prompted; absent is empty | line 3 of the start file also sends a session to the decision records there, which cover every project |
@@ -223,8 +223,8 @@ chezmoi's `hasKey`, never sprig's `default`, which treats `false` as empty and w
 
 ## The start file
 
-`.chezmoitemplates/claude-start-file.md` holds the 33 numbered rules every Claude Code session loads.
-`dot_claude/CLAUDE.md.tmpl` includes it and nothing else, so it is `~/.claude/CLAUDE.md` on every machine, after a
+`home/.chezmoitemplates/claude-start-file.md` holds the 33 numbered rules every Claude Code session loads.
+`home/dot_claude/CLAUDE.md.tmpl` includes it and nothing else, so it is `~/.claude/CLAUDE.md` on every machine, after a
 one-line marker that `setup/preserve-claude-md` reads. Nothing else is imported except the machine's own file
 (below). The base ships no standards files and no tool list that a session loads: `~/.claude/tooling.md` and
 `tooling-reference.md` are pages to look tools up in.
@@ -419,7 +419,7 @@ cask "slack"
 
 ## Bootstrap stages
 
-`bootstrap-mac.sh` runs every `~/.dotlocal/bootstrap.d/*.sh` in lexical order after the apply. Name
+`setup/bootstrap-mac.sh` runs every `~/.dotlocal/bootstrap.d/*.sh` in lexical order after the apply. Name
 them with a number prefix (`20-mount.sh`, `60-services.sh`). Each runs under `sh`; the base prints
 "core only" when the directory is absent.
 
@@ -547,13 +547,13 @@ Rules the merge imposes:
 - **Arrays replace.** A declared array overwrites the live one, which is right for lists the app
   never writes (sandbox paths, hooks).
 - **The three sandbox grant arrays are joined with the base's.** The base declares the grants its
-  own tools need (`.chezmoidata/sandbox-grants.toml`); for `sandbox.filesystem.allowWrite`,
-  `sandbox.excludedCommands` and `sandbox.network.allowedDomains` the merge joins the base's entries
-  and the fragment's, base first, an entry both declare kept once, and the join replaces the live
-  array. So list only this domain's own grants here, never the base's; a grant added by hand to the
+  own tools need (`home/.chezmoidata/sandbox-grants.toml`). The arrays are `sandbox.filesystem.allowWrite`,
+  `sandbox.excludedCommands` and `sandbox.network.allowedDomains`. The merge joins the base's entries
+  and the fragment's, base first, and keeps an entry that both declare once. The join replaces the
+  live array. So list only this domain's own grants here, never the base's. A grant added by hand to the
   live file is reverted on the next apply ([`sandbox-grants.md`](sandbox-grants.md)). `sandbox-grants
   check` reports as `EXPOSED` a write entry here that reaches a path marked `keptOut` in
-  `.chezmoidata/sandbox-grants.toml`. Narrow it here. Delete a file-tool allow rule, such as
+  `home/.chezmoidata/sandbox-grants.toml`. Narrow it here. Delete a file-tool allow rule, such as
   `Edit(...)` or `Write(...)`, from the live file as well, because the apply only appends to it. A
   person does that from a terminal: every session is denied that file.
 - **`permissions.deny` is joined with the base's.** The base denies the file tools every `.jsonl`
@@ -591,7 +591,7 @@ Rules the merge imposes:
   a launch's own settings, and one of those may turn the sandbox on.
 - **`sandbox.filesystem.denyRead` is joined with the base's too.** The base hides folders and system
   service sockets from every sandboxed command (the sandbox lock), listed as data in
-  `.chezmoitemplates/sandbox-lock.linux`. A listed socket that does not exist when a command starts is
+  `home/.chezmoitemplates/sandbox-lock.linux`. A listed socket that does not exist when a command starts is
   skipped (seen on Claude Code 2.1.357, Linux). One that appears or is made again during a command may
   not be hidden from it (by the public source of sandbox-runtime 0.0.74, not tried).
   A fragment's own `denyRead` joins that list, base first, an entry both declare kept once. The join
@@ -632,7 +632,7 @@ Rules the merge imposes:
   file; a key they enforce cannot be changed from here.
 - **No fragment stops the merge.** A fragment can't be used where it fails, or prints anything but
   exactly one JSON object. Nor can it where a key has a type that the merge can't use, or where the
-  merge fails with it. The types are listed at `SHAPES` in `dot_claude/modify_settings.json.tmpl`: the
+  merge fails with it. The types are listed at `SHAPES` in `home/dot_claude/modify_settings.json.tmpl`: the
   hooks, the lists of allow rules and sandbox grants, `ensureAllow`, `retiredHooks` and `retiredEnv`.
   Such a fragment is skipped with a warning that names the key, never a value; the base's
   block still applies. The live grant arrays, denies and hooks stay, joined with the base's. One kind
@@ -671,16 +671,15 @@ A `SKILL.md` loads whole each time its skill opens, so the base refuses one over
 matter included. A layer can hold its own pages to the same rule, from its commit hook or a test:
 
 ```sh
-python3 "$(chezmoi source-path)/setup/skill-page-check" <the layer's checkout>
+b=$(chezmoi git -- rev-parse --show-toplevel) && python3 "$b/setup/skill-page-check" <the layer's checkout>
 ```
 
 The tool reads every `SKILL.md` in the checkout's index. It exits 0 when each one is within its
 limit, 1 with a line for each finding, and 2 when it cannot check the folder. It measures the files
 in the working tree, and a template as written. Name the checkout by its root.
 
-A page that is already longer goes in `.skill-page-limits`, one line `<path> <bytes>` each, the path
-from the checkout's root. That figure is then its limit. The file lies in the checkout's `setup/`
-folder, or at its root. With a file in both, the one in `setup/` counts, and the other is refused.
+A page that is already longer goes in `setup/.skill-page-limits`, one line `<path> <bytes>` each, the path
+from the checkout's root. That figure is then its limit. The file may also lie at the checkout's root. With a file in both, the one in `setup/` counts, and the other is refused.
 The list only shrinks. A line is refused when its page is gone or within 14,000 bytes. A figure above
 its page's size is refused until it is lowered. chezmoi deploys no file whose name starts with a dot, so
 the list needs no ignore line.

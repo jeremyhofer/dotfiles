@@ -2,7 +2,7 @@
 """claude-message-stamp-hook -- a Claude Code PreToolUse hook on SendMessage that refuses a message
 whose first line holds a time up to 60 minutes ahead of the local clock.
 
-USAGE (wired by the base's dot_claude/modify_settings.json.tmpl, matcher "SendMessage"):
+USAGE (wired by the base's home/dot_claude/modify_settings.json.tmpl, matcher "SendMessage"):
 
   claude-message-stamp-hook
 

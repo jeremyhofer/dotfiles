@@ -35,7 +35,7 @@
 # directory it can write, inside a Claude Code sandbox too, and `rmdir` removes an EMPTY subvolume
 # (since Linux 4.18), so `rm -r` of a repository still works.
 #
-# CALLERS. worktrunk's [pre-switch] hook (dot_config/worktrunk/base.toml.tmpl), before a worktree is
+# CALLERS. worktrunk's [pre-switch] hook (home/dot_config/worktrunk/base.toml.tmpl), before a worktree is
 # made, and `fleet-repo clone` / `update` for a standard clone. Both treat a failure as a warning:
 # the worktree works in a plain directory too, only its snapshots cost more.
 #

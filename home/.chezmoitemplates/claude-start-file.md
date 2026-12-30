@@ -1,4 +1,4 @@
-{{- /* The start file: the rules every Claude Code session loads. dot_claude/CLAUDE.md.tmpl includes this
+{{- /* The start file: the rules every Claude Code session loads. home/dot_claude/CLAUDE.md.tmpl includes this
        partial and nothing else, so it renders to ~/.claude/CLAUDE.md after its marker line.
        tests/test-start-file.py renders it. What differs between machines is chezmoi data, never a test
        of the domain; docs/reference/private-layer.md ("The start file") says what each key does.

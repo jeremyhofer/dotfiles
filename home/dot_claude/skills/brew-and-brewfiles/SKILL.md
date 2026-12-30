@@ -32,16 +32,29 @@ per-project by mise, which the Brewfile declares, from each repository's `mise.t
   machine with no overlay installs exactly the core). The role file holds additions only — never
   `instance_eval` the base from the role; that inverted shape double-evaluates every entry.
 
-## 2. The one command, and why its path is odd
+## 2. The one command, and which copy it reads
 
-The base Brewfile is deliberately **not deployed to `~`** — it is consumed from the chezmoi source:
+On macOS an apply writes the base Brewfile to `~/.homebrew/Brewfile`. Its source is
+`home/dot_homebrew/Brewfile`:
 
 ```sh
-brew bundle --file "$(chezmoi source-path)/Brewfile"    # installs base + role in one pass
+brew bundle --file ~/.homebrew/Brewfile    # installs base + role in one pass
 ```
 
-If this machine's fragment names a wrapper for this, prefer the wrapper — the hard-to-recall path
-is exactly why one exists.
+**Between a pull and the apply, the deployed copy is the old list.** Then ask chezmoi for the
+checkout's copy:
+
+```sh
+f=$(chezmoi source-path ~/.homebrew/Brewfile) && brew bundle --file "$f"
+```
+
+Keep the `&&`. With an empty answer, Homebrew reads `./Brewfile` of the current folder, and that can
+be another project's code.
+
+If this machine's fragment names a wrapper for this, prefer the wrapper.
+
+Never edit the deployed copy, and don't let `brew bundle add --global` or
+`brew bundle dump --global --force` write it. The next apply then asks about the file.
 
 ## 3. Reading `brew bundle check`
 

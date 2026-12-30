@@ -1434,8 +1434,8 @@ A keep-alive, which would hold a canonical up against an idle retirement ("Why a
 stops"), is not built; the runner has the check's place for it and no hold can exist yet.
 
 **Where the entries go.** The base declares the fleet's own two, `~/.local/state/fleet-canonicals`
-and `~/.local/state/fleet-exchange`, in its sandbox grants (`.chezmoidata/sandbox-grants.toml`), and
-every apply merges them into the user settings, `~/.claude/settings.json`, which cover every session;
+and `~/.local/state/fleet-exchange`, in its sandbox grants (`home/.chezmoidata/sandbox-grants.toml`).
+Every apply merges them into the user settings, `~/.claude/settings.json`, which cover every session.
 `sandbox-grants check` says whether a machine has them ([`sandbox-grants.md`](sandbox-grants.md)).
 What remains is the domain's, as `~/...` paths in its settings fragment, which the merge joins with
 the base's: the hub adds its handoffs repository (`"~/Devel/coordination"`) if that is not its working

@@ -30,7 +30,7 @@
 #       <repo>/.worktrees/<branch>            claudeWorktrees false or unset (the default)
 #       <repo>/.claude/worktrees/<branch>     claudeWorktrees true
 #     The flag is never prompted; a machine turns it on by editing its generated chezmoi config and
-#     applying. The one mapping from flag to directory is .chezmoitemplates/worktrunk.worktree-dir,
+#     applying. The one mapping from flag to directory is home/.chezmoitemplates/worktrunk.worktree-dir,
 #     which also renders ~/.config/worktrunk/worktree-dir, the file wt-config-gen (for a project the
 #     manifest declares nested) and fleet-repo (for a declared worktree with no path) read, so all
 #     three agree. Before turning it on, each repository's .gitignore must list .claude/worktrees/,

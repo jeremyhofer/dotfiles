@@ -53,7 +53,7 @@
 # replaced (the next four sections).
 #
 # SANDBOX GRANTS. This file is a chezmoi template so that it can read the base's own grants,
-# .chezmoidata/sandbox-grants.toml (one row per tool and grant, with its reason; that file's header
+# home/.chezmoidata/sandbox-grants.toml (one row per tool and grant, with its reason; that file's header
 # has the row shape). Every row with inSession = true goes into its array: kind "write" into
 # sandbox.filesystem.allowWrite, "command" into sandbox.excludedCommands, "host" into
 # sandbox.network.allowedDomains. The fragment's array for the same key is joined after the base's,
@@ -64,7 +64,7 @@
 # THE SANDBOX LOCK. The base hides a few places from every sandboxed command, in
 # sandbox.filesystem.denyRead: the user's runtime folder, the X11 socket folder, the ssh-agent
 # socket folder and the system bus folder (the paths the managed settings re-open stay readable).
-# The places are DATA, one per line in .chezmoitemplates/sandbox-lock.linux, with an empty .darwin
+# The places are DATA, one per line in home/.chezmoitemplates/sandbox-lock.linux, with an empty .darwin
 # twin so that macOS hides none; a later part adds a line there and no code here. The user id comes
 # from the machine at render time. The domain's own denyRead JOINS the base's list (base first, an
 # entry both declare kept once) instead of replacing it, so a domain's list can drop none of them;
@@ -248,7 +248,7 @@
 # an earlier apply left out of every event, whether the fragment works, fails or is absent. A base hook
 # is known by its program name (below) and leaves its entry alone, so another hook in the same entry
 # stays. One that a fragment declares goes too, as a retired hook does. What stands in for each hook:
-# dot_claude/tooling-reference.md, "Without Claude Code hooks".
+# home/dot_claude/tooling-reference.md, "Without Claude Code hooks".
 #
 # RETIRED HOOKS. The merge can only add, so a hook dropped from a declaration survives in every live
 # file that already carried it and keeps firing on machines nobody touches. The fragment names each
@@ -415,7 +415,7 @@ hooks_off='["claude-mise-path-hook","claude-worktree-hook","claude-message-stamp
 {{- end }}
 
 # The base's sandbox grants (header, SANDBOX GRANTS), rendered by chezmoi from
-# .chezmoidata/sandbox-grants.toml; "null" when that file is absent, which grants nothing.
+# home/.chezmoidata/sandbox-grants.toml; "null" when that file is absent, which grants nothing.
 grant_rows=$(cat <<'GRANTS'
 {{ if hasKey . "sandboxGrants" }}{{ .sandboxGrants | toJson }}{{ else }}null{{ end }}
 GRANTS
@@ -440,7 +440,7 @@ grants=$(printf '%s' "$grant_rows" | jq -c '
   | {write: [$in[] | select(.kind == "write") | .value] | once,
      command: [$in[] | select(.kind == "command") | .value] | once,
      host: [$in[] | select(.kind == "host") | .value] | once}' 2>&1) || {
-  printf 'modify_settings.json: .chezmoidata/sandbox-grants.toml: %s; refusing the merge\n' "$grants" >&2
+  printf 'modify_settings.json: home/.chezmoidata/sandbox-grants.toml: %s; refusing the merge\n' "$grants" >&2
   exit 1
 }
 

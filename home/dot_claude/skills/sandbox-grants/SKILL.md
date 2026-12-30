@@ -48,7 +48,7 @@ repository settings files grant nothing.
 
 | Who needs it | Where | Admin-required sandbox |
 | --- | --- | --- |
-| a tool the dotfiles base ships, in any session | a row in the base's `.chezmoidata/sandbox-grants.toml` (tool, kind, value, reason, `inSession`), a change to the base | applies |
+| a tool the dotfiles base ships, in any session | a row in `home/.chezmoidata/sandbox-grants.toml` (tool, kind, value, reason, `inSession`), in the base | applies |
 | the domain's own tools, in every session | the private layer's settings fragment, `~/.dotlocal/claude/settings-declared`, edited in that layer's SOURCE | applies |
 | one long-running seat only | that seat's launch file, the fleet record's `canonicalLaunchSettings` (passed with `--settings`) | applies |
 | one project, on a machine whose sandbox is not admin-required | the project's declared file (`claudeLocalSettings`, written by `claude-project-settings`) | **ignored**; use a row above |

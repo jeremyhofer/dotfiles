@@ -40,8 +40,9 @@ git -C ~/.local/share/chezmoi-overlay pull --ff-only     # if this machine has a
 chezmoi diff
 chezmoi-overlay diff
 
-# 5. On macOS, if the diff touches the Brewfile: install what it now declares BEFORE applying
-brew bundle --file "$(chezmoi source-path)/Brewfile"
+# 5. On macOS, if the diff touches the Brewfile: install what it now declares BEFORE applying.
+#    This names the pulled copy. ~/.homebrew/Brewfile is still the old list here.
+f=$(chezmoi source-path ~/.homebrew/Brewfile) && brew bundle --file "$f"
 
 # 6. Apply
 chezmoi apply                             # short Claude settings fail it: still go on
@@ -77,9 +78,10 @@ git -C ~/.local/share/chezmoi pull --ff-only
 # Read CHANGELOG.md from the top down to that date. List every ACTION before touching anything.
 # If that date is before the start date in its head, read the CHANGELOG-<month>.md files too.
 chezmoi init                                          # regenerate the generated config from the pulled templates
-brew bundle --file ~/.local/share/chezmoi/Brewfile    # macOS: install what the Brewfile now requires
+# macOS: install what the pulled Brewfile now requires
+f=$(chezmoi source-path ~/.homebrew/Brewfile) && brew bundle --file "$f"
 exec zsh -l                                           # a new login shell, so PATH changes take effect
-~/.local/share/chezmoi/private_dot_local/bin/executable_fleet-decl --check   # the manifest the git hooks read
+f=$(chezmoi source-path ~/.local/bin/fleet-decl) && "$f" --check   # the manifest the git hooks read
 sh ~/.local/share/chezmoi/setup/overlay-doctor --machine   # BEFORE the apply: what can this machine do?
 chezmoi-overlay git pull                              # if the machine has a private layer
 sh ~/.local/share/chezmoi/setup/overlay-doctor        # BEFORE the apply too: cross-layer conflicts

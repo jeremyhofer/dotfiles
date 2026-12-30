@@ -18,7 +18,7 @@ defaults, and I'd rather set those up and own them myself. Nix is still on my li
 on a spare machine and not on the ones I use every day.
 
 System packages sit underneath the dotfiles. On Arch they're declared with konfigkoll in a separate
-system repo, and on macOS the base ships a [`Brewfile`](../../Brewfile) that `bootstrap-mac.sh` runs
+system repo, and on macOS the base ships a [`Brewfile`](../../home/dot_homebrew/Brewfile) that `setup/bootstrap-mac.sh` runs
 through Homebrew Bundle. I went with one tool per OS. Ansible could cover both, but it's imperative
 and handles the AUR poorly.
 
@@ -133,7 +133,7 @@ What it costs:
 ## 5. Git hooks that run in every repository
 
 The checks I can't afford to skip run as git configured hooks, declared once in
-[`dot_gitconfig`](../../dot_gitconfig). Git 2.54 added these: hooks defined in config that run in
+[`dot_gitconfig`](../../home/dot_gitconfig). Git 2.54 added these: hooks defined in config that run in
 every repository with no per-clone install. On every commit:
 
 1. a secret scan, gitleaks over the staged changes
@@ -377,8 +377,8 @@ move to chezmoi carry an AI co-author trailer, as of 2026-12-02. So the agent is
 everything else, from versioned files.
 
 Guidance that every session needs goes in one short start file,
-[`.chezmoitemplates/claude-start-file.md`](../../.chezmoitemplates/claude-start-file.md), which
-[`dot_claude/CLAUDE.md.tmpl`](../../dot_claude/CLAUDE.md.tmpl) deploys as `~/.claude/CLAUDE.md`. Agents and subagents can ignore prose, so
+[`home/.chezmoitemplates/claude-start-file.md`](../../home/.chezmoitemplates/claude-start-file.md), which
+[`home/dot_claude/CLAUDE.md.tmpl`](../../home/dot_claude/CLAUDE.md.tmpl) deploys as `~/.claude/CLAUDE.md`. Agents and subagents can ignore prose, so
 anything that has to be obeyed goes in settings, the sandbox or hooks. Procedures go in skills,
 which load by name when a situation calls for them.
 
@@ -426,7 +426,7 @@ It had also been broken on macOS for months, three different ways. I kept it as 
 moved containment to the sandbox.
 
 The sandbox policy itself comes from the private layer, since it names my paths. What the base ships
-is the grants: [`.chezmoidata/sandbox-grants.toml`](../../.chezmoidata/sandbox-grants.toml) has one
+is the grants: [`home/.chezmoidata/sandbox-grants.toml`](../../home/.chezmoidata/sandbox-grants.toml) has one
 row per tool and grant (32 rows, 28 tools today), each with a reason. A test refuses a base tool
 that writes under `~/.local/state` or `~/.cache` without a row, and `sandbox-grants check` reports a
 grant a machine is missing or one that has no effect.

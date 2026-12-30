@@ -67,8 +67,8 @@
 // globToRegExp below, the one dialect, and judges the paths as given, so a deleted file or the old
 // side of a rename maps like any other.
 //
-// ONE PARSER, ALSO DEPLOYED. `suite-map` (private_dot_local/bin) reads any repository's map through
-// this file, which private_dot_local/libexec/dotfiles/suites.cjs.tmpl deploys beside it. So what it
+// ONE PARSER, ALSO DEPLOYED. `suite-map` (home/private_dot_local/bin) reads any repository's map through
+// this file, which home/private_dot_local/libexec/dotfiles/suites.cjs.tmpl deploys beside it. So what it
 // calls here needs Node's own modules alone: no Nx, no node_modules, no other file of this tree.
 //
 // MAP_ENV exists for tests/test-nx-suites.sh and tests/test-coverage-map.py alone: it points the
@@ -212,7 +212,7 @@ const SHELLS = ['sh', 'bash', 'zsh'];
 // A signal to the wrapper (Nx stopping the task) kills the group too, until the suite is reaped:
 // after that the group's number may be another's. perl rather than GNU
 // `timeout`: macOS has no `timeout` and no `setsid`, but ships perl (the same reason as
-// run_bounded in private_dot_local/bin/executable_fleet-canonicals). The code holds no single quote,
+// run_bounded in home/private_dot_local/bin/executable_fleet-canonicals). The code holds no single quote,
 // so the shell can single-quote it.
 //   DEADLINE: SUITE_DEADLINE_SECONDS, a positive integer, read by the shell AT RUN TIME with a
 //   default of DEADLINE_DEFAULT. It is deliberately NOT in ENV_INPUTS, so it is not part of any

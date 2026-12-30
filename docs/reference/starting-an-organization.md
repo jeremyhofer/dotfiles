@@ -65,7 +65,7 @@ this order:
      questions, writes the file and applies nothing. Then edit the file. In step 6, run `chezmoi apply`
      in place of `chezmoi init --apply`.
      The base then wires no hook, and the start file says what a session does instead
-     ([the list](../../dot_claude/tooling-reference.md#without-claude-code-hooks)).
+     ([the list](../../home/dot_claude/tooling-reference.md#without-claude-code-hooks)).
    - Leave your layer's own hooks out of its `settings-declared`. Name any that it declared before in
      `retiredHooks`, the fragment's list of hooks to remove.
 6. Commit and push what you changed. Then apply both layers: step 5 of

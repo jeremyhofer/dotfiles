@@ -20,7 +20,7 @@
 #
 # machine-snapshot is not here: run_onchange_after_load-machine-snapshot-agent.sh loads and reloads
 # it, since it is loaded by the base rather than by the owner. Every plist under
-# private_Library/LaunchAgents is named by one of the two scripts (tests/test-launchagent-reload.py).
+# home/private_Library/LaunchAgents is named by one of the two scripts (tests/test-launchagent-reload.py).
 #
 # Exit: launchagent-status's. A failure (a bootstrap refused, a run that did not finish, a gui
 # domain nobody is logged in to) fails the apply, and chezmoi runs this again at the next one.

@@ -364,7 +364,7 @@ def changes(source):
     """Does the working tree at SOURCE differ from HEAD's tree, as an apply would deploy it? Every
     staged, unstaged or untracked entry counts, except an untracked sandbox placeholder. An apply
     deploys untracked files too, so only a placeholder, which holds no work, is left out. The rule
-    is land's (private_dot_local/bin/executable_land), and so is the list; a test holds them
+    is land's (home/private_dot_local/bin/executable_land), and so is the list; a test holds them
     equal. None when git cannot say."""
     rc, out, _said = repo_read(["changed", "--count", "--only", "tracked", source])
     if rc != 0:

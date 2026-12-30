@@ -28,7 +28,7 @@ one of the two names of a link and its target, although `status` answers `cancel
 WHAT THE LOCK IS. The base's settings hide some places from every sandboxed command (the user's
 runtime folder, the X11 socket folder, the ssh-agent socket folder, the system bus folder, and sockets
 of system services under /run): one entry per place in sandbox.filesystem.denyRead of
-~/.claude/settings.json, listed as data in .chezmoitemplates/sandbox-lock.linux of the source. Through
+~/.claude/settings.json, listed as data in home/.chezmoitemplates/sandbox-lock.linux of the source. Through
 those places a sandboxed command reaches programs outside the sandbox. The apply renders the entries;
 this tool is the one way back.
 

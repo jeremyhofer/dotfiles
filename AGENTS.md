@@ -69,15 +69,17 @@ No task runner beyond Nx; the commands are plain.
 ## Layout
 
 - `docs/` follows the standard layout; `docs/README.md` indexes it.
-- Everything else at the root deploys to `~` under chezmoi's source-state names (`dot_`,
-  `private_`, `executable_`, `.tmpl`, `run_*`, `modify_`); `chezmoi target-path <source>` gives a
-  file's target. `.chezmoiignore` keeps the repository's own files from deploying.
+- `home/` holds all that chezmoi reads, and `.chezmoiroot` names it. It deploys to `~` under chezmoi's
+  source-state names (`dot_`, `private_`, `executable_`, `.tmpl`, `modify_`); `chezmoi target-path
+  <source>` gives a file's target. A file outside `home/` never lands.
+- `home/.chezmoiscripts/`: the `run_*` scripts of an apply.
+- `dot_claude/skills/` at the top: six links that `.claude/skills/` leads through, and nothing else.
 - `loops/`: `loop-time` declarations of workloads that run from this checkout (not deployed); a
   declaration's `root` is relative to the file, so it runs on any machine that has a clone, and
   `tests/test-loop-declarations.py` checks every suite it names still exists.
 - `setup/`: adoption and audit tools, run from the checkout before anything is applied.
 - `overlay-skeleton/`: what a new private layer is scaffolded from.
-- `.chezmoitemplates/`: fragments composed into templates, named `<topic>.<scope>`.
+- `home/.chezmoitemplates/`: fragments composed into templates, named `<topic>.<scope>`.
 
 ## Deeper context
 
@@ -114,12 +116,12 @@ No task runner beyond Nx; the commands are plain.
 - **One owner per target.** The base and a private layer never manage the same file. Run
   `sh setup/overlay-doctor` after adding a target; it reports a collision with the layer it can see.
 - **Edit the source, never the deployed copy**; the next apply overwrites it.
-- **New tools and suites are Python, not shell.** `tests/test-no-new-shell.py` refuses a shell script under `private_dot_local/bin/` or `tests/` that is not on `tests/shell-allowlist.txt`; a port deletes its line there.
+- **New tools and suites are Python, not shell.** `tests/test-no-new-shell.py` refuses a shell script under `home/private_dot_local/bin/` or `tests/` that is not on `tests/shell-allowlist.txt`; a port deletes its line there.
 - **A change an adopted machine must act on gets a `CHANGELOG.md` entry**, marked ACTION when a
   private layer has to change, in the same commit. A change that adds a seam (a config file a tool
-  reads, a skill that reads a domain fragment) also updates `docs/reference/private-layer.md`, and a
-  new tool its one-line entry in `dot_claude/tooling.md` and its full entry in
-  `dot_claude/tooling-reference.md`. Both are pages to look tools up in, loaded by no session. Other
+  reads, a skill that reads a domain fragment) also updates `docs/reference/private-layer.md`. A new
+  tool gets its one-line entry in `home/dot_claude/tooling.md` and its full entry in
+  `home/dot_claude/tooling-reference.md`. Both are pages to look tools up in, loaded by no session. Other
   machines catch up only from what these say.
 - **Publish when a change lands, through the check.** Push to `origin` first; then, in the same
   sitting, `sh setup/publish-check` (the publish remote is `git config dotfiles.publishRemote`) and
@@ -129,8 +131,8 @@ No task runner beyond Nx; the commands are plain.
   from the publish remote reads the entries since its last apply (skill `dotfiles-update`), so a
   change published without its entry reaches that machine unexplained.
 - **Vary by file, not by inline conditional.** Per-OS content, or content a named per-machine switch
-  turns on or off, goes in `.chezmoiignore` or a `<topic>.<scope>` fragment, so a diff shows the scope
-  in the file name. Never a test of `domain` (`docs/reference/decisions.md`).
+  turns on or off, goes in `home/.chezmoiignore` or a `<topic>.<scope>` fragment. A diff then shows the
+  scope in the file name. Never a test of `domain` (`docs/reference/decisions.md`).
 
 ## Writing here
 

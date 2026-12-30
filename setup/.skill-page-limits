@@ -1,11 +1,11 @@
 # Skill pages that were over 14,000 bytes when setup/skill-page-check began to refuse one, each with
 # its size in bytes, which is its limit until it is cut. The list only shrinks: a line goes when its
 # page is within 14,000 bytes or gone, and a figure comes down when its page gets shorter.
-home/dot_claude/skills/canonical-takeover/SKILL.md 17187
-home/dot_claude/skills/claude-config-layers/SKILL.md 14569
+home/dot_claude/skills/canonical-takeover/SKILL.md 17151
+home/dot_claude/skills/claude-config-layers/SKILL.md 14559
 home/dot_claude/skills/parking-and-handoff/SKILL.md 17190
 home/dot_claude/skills/running-the-fleet/SKILL.md 27279
-home/dot_claude/skills/sandbox-grants/SKILL.md 17094
+home/dot_claude/skills/sandbox-grants/SKILL.md 17079
 home/dot_claude/skills/working-in-worktrees/SKILL.md 16636
 home/dot_claude/skills/working-with-nx/SKILL.md 14607
 home/dot_claude/skills/writing-zsh-commands/SKILL.md 14178

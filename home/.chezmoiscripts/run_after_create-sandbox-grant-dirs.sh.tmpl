@@ -1,6 +1,6 @@
 #!/bin/sh
 # Creates each directory the base grants a sandboxed Claude Code session write access to: every row
-# of kind "write" with inSession = true in .chezmoidata/sandbox-grants.toml. On Linux the sandbox
+# of kind "write" with inSession = true in home/.chezmoidata/sandbox-grants.toml. On Linux the sandbox
 # gives a grant for a path that does not exist yet no effect (Claude Code's sandboxing page), so a
 # tool's first write from a session would be refused until something outside the sandbox made the
 # directory. Runs on every apply: mkdir -p is idempotent, and a deleted directory comes back.

@@ -450,7 +450,7 @@ def shims_over_system():
 
 # --- the switch claudeHooks ------------------------------------------------------------------------
 # chezmoi data, true unless a machine sets it false: the base then wires no Claude Code hook. What
-# stands in for each hook is written once, in the section of dot_claude/tooling-reference.md named
+# stands in for each hook is written once, in the section of home/dot_claude/tooling-reference.md named
 # below, and printed from there.
 
 ROUTES_HEADING = "## Without Claude Code hooks"
@@ -573,7 +573,7 @@ def claude_hooks_report(managed_dir):
     for r in routes:
         note("route       %s" % r)
     if not routes:
-        note("route       not readable here; see dot_claude/tooling-reference.md")
+        note("route       not readable here; see home/dot_claude/tooling-reference.md")
     path = HOME + "/.claude/settings.json"
     if not os.path.exists(path):
         return
@@ -2438,7 +2438,7 @@ def tier_w():
 
 # --- Tier G: sandbox grants (ADVISORY, never gating) -----------------------------------------------
 # The base declares the sandbox grants its own tools need inside a session
-# (.chezmoidata/sandbox-grants.toml), and the apply merges them into ~/.claude/settings.json.
+# (home/.chezmoidata/sandbox-grants.toml), and the apply merges them into ~/.claude/settings.json.
 # sandbox-grants check says whether this machine's settings carry them, whether each granted
 # directory exists, and, where managed settings make the sandbox admin-required, which grants in a
 # repository's settings files Claude Code ignores (docs/reference/sandbox-grants.md). A count only,

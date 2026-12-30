@@ -11,7 +11,7 @@
 # chezmoi data (docs/reference/private-layer.md). The base then wires no hook; declare none here
 # either, and list in "retiredHooks" each one this fragment declared before.
 #
-# SANDBOX GRANTS. The base grants what its own tools need (.chezmoidata/sandbox-grants.toml there:
+# SANDBOX GRANTS. The base grants what its own tools need (home/.chezmoidata/sandbox-grants.toml there:
 # the session fleet's state, Nx's and the package caches) and the merge joins
 # this file's grant arrays after the base's, so list only what THIS domain's tools need, below. Grant
 # here, in the user settings, not in a repository's .claude/settings.json or settings.local.json:

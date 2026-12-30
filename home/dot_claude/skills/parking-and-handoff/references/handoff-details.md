@@ -66,8 +66,9 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
 
 ## Where the handoff goes
 
-- `docs/reference/fleet-sessions.md` in the base's checkout (`chezmoi source-path`) is the full
-  lifecycle: where every file lives, the sandbox entries each role needs, and setting up a machine.
+- `docs/reference/fleet-sessions.md` in the base's checkout is the full lifecycle. It has where every
+  file lives, the sandbox entries each role needs, and setting up a machine. `chezmoi git -- rev-parse
+  --show-toplevel` prints that checkout.
 - The directory is the `handoffs` key of `fleet-canonicals`' configuration file (`fleet-canonicals
   --help`, "configuration"). Handoffs are committed to it so they are versioned and read cold.
 - Draft under `$TMPDIR`, never under the shared temporary root (`/tmp/claude/`, `/private/tmp/claude/`

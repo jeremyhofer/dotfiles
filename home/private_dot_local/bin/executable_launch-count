@@ -18,7 +18,7 @@ not a launch, and is counted apart.
 
 TOOL AND HARNESS. The commands under test are the TOOLS: the files in the --tools directories
 (default ~/.local/bin; chezmoi's `executable_` prefix is removed from a name, so a source directory
-such as `private_dot_local/bin` works too). Everything else a run starts (a test's own shells, its
+such as `home/private_dot_local/bin` works too). Everything else a run starts (a test's own shells, its
 fixtures, a test runner) is HARNESS. A process is TOOL when it, or any ancestor, successfully exec'd
 a file whose basename is a tool name, either as the program or as the script argument of an
 interpreter (`python3 /path/tool`, `sh /path/tool`, `env python3 /path/tool`). The exec that starts a

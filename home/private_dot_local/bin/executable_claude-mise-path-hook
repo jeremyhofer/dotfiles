@@ -2,7 +2,7 @@
 """claude-mise-path-hook -- a Claude Code SessionStart hook that puts mise's shim directory first on
 the PATH of every Bash command the session runs.
 
-USAGE (wired by the base's dot_claude/modify_settings.json.tmpl, only where `miseActive` is set):
+USAGE (wired by the base's home/dot_claude/modify_settings.json.tmpl, only where `miseActive` is set):
 
   claude-mise-path-hook --shims <absolute shim directory>
 

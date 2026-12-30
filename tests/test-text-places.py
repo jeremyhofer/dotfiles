@@ -1,0 +1,128 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = ["pytest==8.4.2"]
+# ///
+"""A text in use names a file of this repository where it is: below home/ where chezmoi deploys it.
+
+The texts are every tracked file but the tests, the dated research and initiative pages, and the changelog,
+whose old entries stay as they were (test-catching-up-section.py reads its one section in use). Three faults
+are refused in them:
+
+- a path that names a deployed file or folder without `home/` before it, a comment included;
+- a command that puts a path after `chezmoi source-path`, which answers with home/ and not with the
+  checkout's top, or a `~/.local/share/chezmoi/<path>` that isn't there;
+- a link of a Markdown page to a file that isn't there.
+
+A bare name with no folder (`.chezmoiignore`, `run_after_x.sh`) passes: it names a kind of file.
+
+Run: python3 tests/apply-suites.py run test-text-places.py"""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from source_dir import SOURCE_DIR, source_path
+
+REPO = Path(__file__).resolve().parent.parent
+OUT = re.compile(r"(tests|docs/research|docs/initiatives|loops|dot_claude|\.claude)/|CHANGELOG|package-lock")
+NAME = re.compile(r"(?<![\w./{}$*-])(?:\.\./)*((?:\.chezmoi|dot_|private_|run_|executable_|modify_)[\w.-]*(?:/[\w.<>*-]*)+)")
+# chezmoi's own folder names mean any source where nothing follows them.
+KIND = re.compile(r"\.chezmoi\w+")
+# Code that starts at home/ already: chezmoi's include, and a joined path.
+FROM_HOME = re.compile(r"\{\{-? .*(include|includeTemplate|sourceDir)\b")
+# Lines that must hold such a path, each by its file and a part of the line.
+KEPT = {
+    "AGENTS.md": "at the top: six links",
+    source_path("private_dot_local/bin/executable_seam-probe"): "CANDIDATE_HOOK = ",
+    source_path("private_dot_local/bin/executable_lint-tasknames"): "SKILL_CANDIDATES.append",
+    source_path("private_dot_local/bin/executable_install-test-gate"): "a --paths pattern written for the top",
+    "overlay-skeleton/opt-in/run_onchange_install-test-gate.sh.tmpl.example": "--paths",
+    "setup/publish-check": "skills/",
+}
+
+
+def tracked():
+    done = subprocess.run(["git", "-C", str(REPO), "ls-files"], capture_output=True, text=True, check=True)
+    return done.stdout.splitlines()
+
+
+FILES = tracked()
+
+
+def below_home():
+    names = set()
+    for name in FILES:
+        path = name.removeprefix(SOURCE_DIR + "/") if name.startswith(SOURCE_DIR + "/") else ""
+        while path:
+            names.add(path)
+            path = path.rpartition("/")[0]
+    return names
+
+
+BELOW = below_home()
+
+
+def faults(name, text):
+    """[(line, what)] in TEXT, a file at NAME."""
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        kept = name in KEPT and KEPT[name] in line
+        for hit in NAME.finditer(line):
+            path = re.split(r"/[<*]", hit[1])[0].rstrip("/.")
+            if path in BELOW and not (kept or KIND.fullmatch(hit[1].rstrip("/")) or FROM_HOME.search(line)):
+                found.append((number, "without home/: " + path))
+        if re.search(r"chezmoi source-path\)\"?/", line):
+            found.append((number, "a path after chezmoi source-path"))
+        for hit in re.finditer(r"(?:~|HOME)/\.local/share/chezmoi/([\w.-]+(?:/[\w.-]+)*)", line):
+            path = hit[1].rstrip(".")
+            if not path.startswith((".git", ".claude", "node_modules")) and not (REPO / path).exists():
+                found.append((number, "not in the checkout: " + path))
+        if name.endswith(".md"):
+            for hit in re.finditer(r"\]\((?!https?:|mailto:|#|~|/)([^)#\s]+)(?:#[^)\s]*)?\)", re.sub(r"`[^`]*`", "", line)):
+                if not (REPO / name).parent.joinpath(hit[1]).exists():
+                    found.append((number, "a link to nothing: " + hit[1]))
+    return found
+
+
+def texts():
+    for name in FILES:
+        path = REPO / name
+        if OUT.match(name) or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            yield name, path.read_text()
+        except UnicodeDecodeError:
+            continue
+
+
+def test_each_text_names_the_place_that_a_file_has():
+    found = ["%s:%d: %s" % (name, n, what) for name, text in texts() for n, what in faults(name, text)]
+    assert not found, "\n" + "\n".join(found)
+
+
+def test_no_kept_line_is_left_over():
+    read = dict(texts())
+    assert [name for name, part in KEPT.items() if part not in read.get(name, "")] == []
+
+
+@pytest.mark.parametrize("line", [
+    "see `dot_claude/tooling.md`", "[x](../../dot_claude/tooling.md)", "`.chezmoitemplates/<topic>.<scope>`",
+    "# merged by dot_claude/modify_settings.json.tmpl).", 'brew bundle --file "$(chezmoi source-path)/Brewfile"',
+    "sh ~/.local/share/chezmoi/bootstrap-mac.sh", "[x](no-such-page.md)"])
+def test_an_old_place_is_refused(line):
+    assert faults("docs/reference/x.md", line)
+
+
+@pytest.mark.parametrize("line", [
+    "see `home/dot_claude/tooling.md`", "[x](../../home/dot_claude/tooling.md)", "a `.chezmoidata/` folder",
+    "`.chezmoiignore` and `dot_dotlocal/skill-externals.yaml`", '# {{ include "dot_config/worktrunk/base.toml.tmpl" }}',
+    "sh ~/.local/share/chezmoi/setup/bootstrap-mac.sh"])
+def test_a_right_place_passes(line):
+    assert not faults("docs/reference/x.md", line)
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

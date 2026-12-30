@@ -85,7 +85,7 @@ THE SEAT IS ONLY AS TRUE AS sessions.json, which sessions can write. It is a rec
 nothing here. That file is opened O_NOFOLLOW and O_NONBLOCK, must be a regular file, and at most
 4 MiB is read; anything else gives the seat "unknown". The folder is deliberately
 not in any sandbox write grant, so a session cannot edit its own record: its row in
-.chezmoidata/sandbox-grants.toml has inSession = false, which records the folder and grants nothing. A log write failure goes to
+home/.chezmoidata/sandbox-grants.toml has inSession = false, which records the folder and grants nothing. A log write failure goes to
 stderr and does not change the exit status.
 
 A read with no entries in its window says so on one line. A unit list that could not be read is

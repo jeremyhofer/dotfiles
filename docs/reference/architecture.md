@@ -13,9 +13,9 @@ for a domain to plug in.
 
 A machine is configured by three layers, each installed by its own tool:
 
-1. **System packages**, installed first: Homebrew Bundle on macOS, from this repository's
-   `Brewfile` plus a domain's `~/.dotlocal/Brewfile.role`; the distribution's package manager on
-   Linux. chezmoi itself is one of these packages. This repository installs no packages.
+1. **System packages**, installed first. macOS has Homebrew Bundle, which reads this repository's
+   `home/dot_homebrew/Brewfile` and a domain's `~/.dotlocal/Brewfile.role`. Linux has the
+   distribution's package manager. chezmoi itself is one of these packages. This repository installs no packages.
 2. **The public base**, this repository: a chezmoi *source state*, the directory chezmoi renders
    into the home directory. It holds every mechanism, meaning anything true of any machine: shell
    and editor configuration, git configuration and hooks, Claude Code's global configuration, and
@@ -50,8 +50,8 @@ generic machine.
 | `~/.zshenv`, `~/.zprofile`, `~/.zshrc` | sources `~/.dotlocal/zshenv`, `zprofile`, `zshrc` | skipped; the prompt's machine tag falls back to the host name's first letter |
 | `~/.gitconfig` | includes `~/.dotlocal/gitconfig` last, so it can override any base key: identity, signing key, whether to sign, a hook switched off | git ignores a missing include; commits carry no configured identity |
 | `~/.ssh/config` | `Include ~/.dotlocal/ssh/config`: hosts and keys | only the generic `Host *` defaults |
-| `Brewfile` | evaluates `~/.dotlocal/Brewfile.role` | the base packages only |
-| `bootstrap-mac.sh` | runs `~/.dotlocal/bootstrap.d/*.sh` in order, after the apply | reports "core only" |
+| `~/.homebrew/Brewfile` (macOS) | evaluates `~/.dotlocal/Brewfile.role` | the base packages only |
+| `setup/bootstrap-mac.sh` | runs `~/.dotlocal/bootstrap.d/*.sh` in order, after the apply | reports "core only" |
 | `~/.claude/CLAUDE.md` | imports `~/.dotlocal/claude/CLAUDE.md` last, unless the machine sets `startFileImport = false` | Claude Code skips the import; the start file stands alone |
 | `~/.claude/settings.json` | runs `~/.dotlocal/claude/settings-declared` for the domain's keys | the base's keys only |
 | Skills (`~/.dotlocal/skills/*.md`) | each reads `~/.dotlocal/skills/<skill>.md` for the domain's specifics | the generic procedure |
@@ -80,6 +80,9 @@ knows where to look.
 
 ## What an apply does
 
+`.chezmoiroot` names `home/`, so chezmoi reads only what is below that folder. A name in this section
+that starts with a dot, or with `run_`, is below it. The scripts are in `home/.chezmoiscripts/`.
+
 `chezmoi apply` renders the base in three phases:
 
 1. **Before the files** (`run_before_*`): on macOS, `setup/check-required-brew-tools` stops the
@@ -89,7 +92,7 @@ knows where to look.
    created at mode 700. The private layer's `~/.dotlocal` is also deployed here, so that the merge
    below finds its settings fragment. That needs `overlayRepo` set and no fragment deployed yet.
 2. **The files**: plain files are copied, and `.tmpl` files rendered with chezmoi data.
-   `dot_claude/modify_settings.json.tmpl` merges into `~/.claude/settings.json`, and does not replace it
+   `home/dot_claude/modify_settings.json.tmpl` merges into `~/.claude/settings.json`, and does not replace it
    (below).
 
    Third-party content is oh-my-zsh, tmux's plugin manager and a pinned agent skill. It comes from
@@ -98,12 +101,12 @@ knows where to look.
    ([`private-layer.md`](private-layer.md#third-party-archives)). chezmoi reads them all before step 1.
    So one that fails stops the apply with nothing changed.
 
-   `.chezmoiignore` skips what a machine should not get: the repository's own files, Linux-only
-   configuration on macOS, what a machine's switches leave out, and the skills it lists in `skipSkills`.
+   `.chezmoiignore` skips three things: configuration for the other system, what a machine's
+   switches leave out, and the skills in `skipSkills`.
    `.chezmoiremove` deletes what was retired.
 3. **After the files** (`run_after_*`, `run_once_after_*`, `run_onchange_after_*`):
    - on every apply: create each directory the base's sandbox grants name
-     (`.chezmoidata/sandbox-grants.toml`), and install the private layer's pinned skills with
+     (`home/.chezmoidata/sandbox-grants.toml`), and install the private layer's pinned skills with
      `skill-externals-sync`;
    - on every apply too: say which third-party archive has a newer version (`setup/external-pins`);
    - once: clone and apply the private layer named by `overlayRepo`. This is skipped where there is
@@ -153,9 +156,9 @@ from one layer to the other, the `CHANGELOG.md` entry says which to apply first.
 ### Shell and editor
 
 `~/.zshenv`, `~/.zprofile` and `~/.zshrc` are templates. Variation by OS or by purpose lives in
-`.chezmoitemplates/<topic>.<scope>` fragments that the orchestrating template includes, so a diff
+`home/.chezmoitemplates/<topic>.<scope>` fragments that the orchestrating template includes, so a diff
 shows the scope in the file name. Neovim (LazyVim), Ghostty and the Linux window managers are
-plain configuration under `dot_config/`, and tmux is `dot_tmux.conf`.
+plain configuration under `home/dot_config/`, and tmux is `dot_tmux.conf`.
 
 ### Git
 
@@ -204,7 +207,7 @@ after it.
 ### Claude Code
 
 - **`~/.claude/CLAUDE.md`** is the start file: the numbered rules every session loads, rendered from
-  `.chezmoitemplates/claude-start-file.md` and nothing else, with a marker line that `preserve-claude-md`
+  `home/.chezmoitemplates/claude-start-file.md` and nothing else, with a marker line that `preserve-claude-md`
   reads. A machine's chezmoi data fills and switches its lines (`startFile*`,
   [`private-layer.md`](private-layer.md#the-start-file)). It ends with one import, the machine's own
   `~/.dotlocal/claude/CLAUDE.md`, unless the machine sets `startFileImport = false`. Nothing else is
@@ -227,7 +230,7 @@ after it.
 
 ### Tools
 
-Each tool in `private_dot_local/bin/` deploys to `~/.local/bin`; `tooling.md` lists them. Retiring
+Each tool in `home/private_dot_local/bin/` deploys to `~/.local/bin`; `tooling.md` lists them. Retiring
 one takes two edits: delete the source, and add its target to `.chezmoiremove`, or the deployed copy
 stays on `PATH`. Name the file there, not a directory the source still deploys into: chezmoi then refuses
 the whole apply, and `tests/test-chezmoiremove.py` refuses the commit.

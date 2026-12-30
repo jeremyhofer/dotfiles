@@ -1,5 +1,5 @@
-# Base Brewfile — the portable, publish-safe dev core. Consumed by bootstrap-mac.sh
-# (`brew bundle --file Brewfile`) on EVERY Mac (personal + work). Keep it strictly to tools
+# Base Brewfile — the portable, publish-safe dev core. Its source is home/dot_homebrew/Brewfile, and an
+# apply on macOS writes it to ~/.homebrew/Brewfile. setup/bootstrap-mac.sh runs the source on EVERY Mac (personal + work). Keep it strictly to tools
 # that any dev machine — including a managed one — can and should install. Anything
 # personal-only, preference, personal-infra, or not-installable-at-work belongs in the
 # overlay's Brewfile.role, which THIS file includes at the bottom (see the role-layer block
@@ -16,7 +16,7 @@
 # REQUIRED means apply itself, or a hook that runs on every commit, fails closed without it —
 # not merely "useful". `run_before_check-required-brew-tools.sh.tmpl` greps for this marker and
 # refuses `chezmoi apply` on a Mac where a REQUIRED formula is missing, naming the fix
-# (`brew bundle --file Brewfile`) instead of letting the failure surface later, unexplained,
+# (`brew bundle --file` on the source) instead of letting the failure surface later, unexplained,
 # inside whatever script first needed the tool. Mark a formula this way only when its absence
 # actually breaks something that way — most tools here are merely useful, not REQUIRED.
 
@@ -78,7 +78,7 @@ cask "ghostty"
 cask "font-inconsolata-nerd-font"
 
 # --- machine-local role layer (optional) ---
-# This base is the standalone standard: `brew bundle --file Brewfile` installs the shared core on
+# This base is the standalone standard: `brew bundle --file ~/.homebrew/Brewfile` installs the shared core on
 # any Mac (a machine with no overlay gets exactly this). If the machine's overlay has deployed a
 # private role Brewfile, include it here so ONE command installs both and `brew bundle cleanup`
 # sees the union — same base-includes-overlay pattern as ~/.ssh/config's `Include ~/.dotlocal/ssh/config`

@@ -28,10 +28,10 @@ rest.
 | --- | --- | --- |
 | Shell, editor, git, agent configuration, tools | yes | yes |
 | Window managers (sway, i3), Xorg files | yes | skipped |
-| Background services | systemd user units | LaunchAgents ([`private_Library/`](../../private_Library/)) |
-| System packages | the distribution's package manager. Developed on Arch, other distributions untested | Homebrew, from the [`Brewfile`](../../Brewfile) through `bootstrap-mac.sh` |
+| Background services | systemd user units | LaunchAgents ([`home/private_Library/`](../../home/private_Library/)) |
+| System packages | the distribution's package manager. Developed on Arch, other distributions untested | Homebrew, from the [`Brewfile`](../../home/dot_homebrew/Brewfile) through `setup/bootstrap-mac.sh` |
 
-On a machine whose config sets `installFoundation = false`, `bootstrap-mac.sh` doesn't install the
+On a machine whose config sets `installFoundation = false`, `setup/bootstrap-mac.sh` doesn't install the
 Xcode command-line tools or Homebrew, since a managed machine installs those its own way.
 
 ## What does a machine need installed?
@@ -44,7 +44,7 @@ Xcode command-line tools or Homebrew, since a managed machine installs those its
 3. Python 3, `uv`, and the Node version [`mise.toml`](../../mise.toml) pins for the test suites that run
    around each apply. Until these are installed, a first apply skips the suites and says so.
 
-On a Mac, `bootstrap-mac.sh` installs all of it. On Arch:
+On a Mac, `setup/bootstrap-mac.sh` installs all of it. On Arch:
 
 ```sh
 sudo pacman -S chezmoi git gitleaks codespell go-yq python uv mise
@@ -68,10 +68,10 @@ Claude Code sessions make most of the changes here: 808 of the 885 commits since
 carry an AI co-author trailer, as of 2026-12-02. The base configures the agent from versioned files:
 
 1. A start file: about thirty numbered rules that every session loads, in
-   [`.chezmoitemplates/claude-start-file.md`](../../.chezmoitemplates/claude-start-file.md) and deployed as
+   [`home/.chezmoitemplates/claude-start-file.md`](../../home/.chezmoitemplates/claude-start-file.md) and deployed as
    `~/.claude/CLAUDE.md`. The first is to check a claim yourself before you state it. A machine's data fills
    some lines and switches others off ([`private-layer.md`](private-layer.md#the-start-file)).
-2. Skills in [`dot_claude/skills/`](../../dot_claude/skills/), about thirty procedures loaded only when a
+2. Skills in [`home/dot_claude/skills/`](../../home/dot_claude/skills/), about thirty procedures loaded only when a
    situation calls for one.
 3. A settings merge, since Claude Code writes its own settings file at runtime.
 4. Sandbox grants: each tool gets only the access it needs, with the reason written beside it

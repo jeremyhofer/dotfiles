@@ -35,8 +35,8 @@ jq '.permissions.allow += ["Bash(foo:*)"]' "$f" > "$tmp" && mv "$tmp" "$f"
 
 ## 3. `~/.claude/settings.json` is managed, but only PARTIALLY
 
-It is a chezmoi **`modify_` script** (`dot_claude/modify_settings.json.tmpl`), because **Claude Code
-writes to this file at runtime**. The script enforces the declared keys and keeps everything else.
+It is a chezmoi **`modify_` script** (`home/dot_claude/modify_settings.json.tmpl`), because **Claude Code
+writes to this file at runtime**. It enforces the declared keys and keeps the rest.
 
 **To make a preference apply on every machine:** add the key to the declared block of the `modify_`
 script, commit, then `chezmoi apply`. A key not in that block is local to this machine. Keys that

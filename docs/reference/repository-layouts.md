@@ -54,8 +54,8 @@ data flag `claudeWorktrees`:
 
 The flag is never prompted. A machine turns it on by setting `claudeWorktrees = true` under `[data]`
 in its generated chezmoi config (`chezmoi cat-config` shows it; `chezmoi edit-config` opens it) and
-applying. One chezmoi partial, `.chezmoitemplates/worktrunk.worktree-dir`, maps the flag to the
-directory, and three things render it: worktrunk's standard-clone default in
+applying. One chezmoi partial, `home/.chezmoitemplates/worktrunk.worktree-dir`, maps the flag to the
+directory. Three things render it: worktrunk's standard-clone default in
 `~/.config/worktrunk/base.toml`, the one-line file `~/.config/worktrunk/worktree-dir`, and the apply
 step that re-runs `wt-config-gen`. `wt-config-gen` writes that file's directory into the table of
 each project the manifest declares `worktrunk.layout: nested`, and `fleet-repo` uses it for a

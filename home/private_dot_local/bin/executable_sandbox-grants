@@ -5,7 +5,7 @@ this machine's Claude Code settings carry them.
     sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos] [--all]
     sandbox-grants list  [--grants F] [--all]
 
-WHAT IT CHECKS. The base declares, in .chezmoidata/sandbox-grants.toml, each grant a base tool needs
+WHAT IT CHECKS. The base declares, in home/.chezmoidata/sandbox-grants.toml, each grant a base tool needs
 inside a sandboxed Claude Code session: a write path (sandbox.filesystem.allowWrite), a command run
 outside the sandbox (sandbox.excludedCommands) or a network host (sandbox.network.allowedDomains).
 The apply merges every row marked inSession into ~/.claude/settings.json and deploys a JSON copy of
@@ -2247,7 +2247,7 @@ def exposed(a, rows, settings, errors, writable):
             if s["kind"] == "user":
                 if arrays:
                     fixes.append("remove or narrow the entry where the settings are made (the domain's settings fragment, "
-                                 "or the base's .chezmoidata/sandbox-grants.toml), because the apply overwrites the arrays it "
+                                 "or the base's home/.chezmoidata/sandbox-grants.toml), because the apply overwrites the arrays it "
                                  "declares in %s" % home_path(s["file"]))
                 if allow:
                     fixes.append("delete the permissions.allow rule from %s itself (and from the fragment's ensureAllow, "
@@ -2264,7 +2264,7 @@ def exposed(a, rows, settings, errors, writable):
         if path_rows:
             held.append("the base's grants data has %s"
                         % "; ".join("in-session row %s %s" % (o["tool"], json.dumps(o["value"])) for o in path_rows))
-            fixes.append("change the in-session row in the base's .chezmoidata/sandbox-grants.toml, because a path "
+            fixes.append("change the in-session row in the base's home/.chezmoidata/sandbox-grants.toml, because a path "
                          "cannot be both granted to sessions and kept out of them")
         lines.append("EXPOSED  %s (%s) is kept out of sessions, but %s, which %s it; %s"
                      % (rs[0]["value"], ", ".join(r["tool"] for r in rs), " and ".join(held),

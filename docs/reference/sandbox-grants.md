@@ -45,7 +45,7 @@ first; the apply does that for every grant the base declares.
 
 ## The base's own grants
 
-`.chezmoidata/sandbox-grants.toml` holds one row per tool and grant:
+`home/.chezmoidata/sandbox-grants.toml` holds one row per tool and grant:
 
 ```toml
 [[sandboxGrants]]
@@ -79,7 +79,7 @@ is never reported, whatever its `inSession`. The field is optional and is carrie
 
 The apply turns the rows into three things:
 
-1. `dot_claude/modify_settings.json.tmpl` merges every in-session row into its array in
+1. `home/dot_claude/modify_settings.json.tmpl` merges every in-session row into its array in
    `~/.claude/settings.json`.
 2. `run_after_create-sandbox-grant-dirs.sh.tmpl` creates each in-session write directory.
 3. `~/.local/share/dotfiles/sandbox-grants.json`, a copy of the rows, is what `sandbox-grants check`
@@ -135,7 +135,8 @@ This runs the apply's folder step alone, from a terminal. It touches only those 
 nothing but an empty file there:
 
 ```sh
-chezmoi execute-template < "$(chezmoi source-path)/run_after_create-sandbox-deny-dirs.sh.tmpl" | sh
+b=$(chezmoi git -- rev-parse --show-toplevel) &&
+  chezmoi execute-template < "$b/home/.chezmoiscripts/run_after_create-sandbox-deny-dirs.sh.tmpl" | sh
 ```
 
 macOS rules a path by name and needs no folder. mise keeps its cache under `~/Library/Caches`
@@ -570,7 +571,7 @@ sandbox-grants list --all
   `permissions.allow` and never removes a rule. In another `--settings` file, the line says to change that
   file itself, which the apply does not write. In a repository file, it says to change the entry where that
   file is made. An in-session row of the base's data: change the row in
-  `.chezmoidata/sandbox-grants.toml`.
+  `home/.chezmoidata/sandbox-grants.toml`.
 
   What the check reads, exactly: the settings file, the managed admin-required keys,
   `sandbox.enabled` and `sandbox.filesystem.disabled`, the repository files of each launch folder and of

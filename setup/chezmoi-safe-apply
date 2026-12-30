@@ -5,7 +5,7 @@
 # live Claude settings hold what the overlay declares.
 #
 # REFUSES without a TTY: a silent, unattended overwrite is exactly what this guards against. Run it
-# interactively (from the base checkout); bootstrap-mac.sh calls it in place of a raw apply.
+# interactively (from the base checkout); setup/bootstrap-mac.sh calls it in place of a raw apply.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)

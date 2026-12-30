@@ -12,9 +12,9 @@ each draft tell you what needs your eyes.
 It needs a checkout of this repository. The dotfiles don't have to be applied, and it adds no hook. To point a session here, paste:
 
 ```text
-Run: git -C "$(chezmoi source-path)" fetch origin main
+Run: b=$(chezmoi git -- rev-parse --show-toplevel) && git -C "$b" fetch origin main
 Then read this page and do what its first lines say:
-git -C "$(chezmoi source-path)" show FETCH_HEAD:docs/reference/writing-for-colleagues.md
+b=$(chezmoi git -- rev-parse --show-toplevel) && git -C "$b" show FETCH_HEAD:docs/reference/writing-for-colleagues.md
 ```
 
 ## Set it up
@@ -30,12 +30,12 @@ It fetches the first three from `main` on the checkout's remote `origin`, and le
 It writes all four files or none, and it can be run again.
 
 A session runs the block itself. If its permissions or sandbox refuse, it stops and gives the user the
-whole block to paste in a plain terminal. The block finds the checkout with `chezmoi source-path`. If
-that prints another folder, put the checkout's path in the line that begins with `b=`.
+whole block to paste in a plain terminal. The block finds the checkout with
+`chezmoi git -- rev-parse --show-toplevel`. If that prints another folder, put the checkout's path in the line that begins with `b=`.
 
 ```sh
 ( set -eu
-  b=$(chezmoi source-path)
+  b=$(chezmoi git -- rev-parse --show-toplevel)
   t=$(mktemp -d)
   trap 'rm -rf "$t"' EXIT
   TMPPREFIX=$t/zsh  # where zsh puts the text of a here-document
@@ -44,7 +44,7 @@ that prints another folder, put the checkout's path in the line that begins with
   mkdir -p "$t/skills/writing-standard/references" "$t/agents" "$t/rules"
   s=skills/writing-standard
   for f in $s/SKILL.md $s/references/situations.md agents/cold-reader.md; do
-    git -C "$b" show "${c}:dot_claude/$f" > "$t/$f"
+    git -C "$b" show "${c}:home/dot_claude/$f" > "$t/$f"
   done
   cat > "$t/rules/drafts.md" <<'END_OF_RULES'
 # Drafts that a colleague will read

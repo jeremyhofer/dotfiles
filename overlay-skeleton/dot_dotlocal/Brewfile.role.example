@@ -4,8 +4,8 @@
 # Composition direction: the BASE Brewfile includes this file (same base-includes-overlay
 # pattern as ~/.ssh/config's `Include ~/.dotlocal/ssh/config`). Do NOT `instance_eval` the
 # base from here — that is the superseded inverted shape and double-evaluates every entry.
-# Point `brew bundle --file ~/.local/share/chezmoi/Brewfile` at the BASE to describe the
-# whole machine; `brew bundle cleanup` against that same file to prune (dry-run first).
+# Point `brew bundle --file ~/.homebrew/Brewfile` at the BASE to describe the
+# whole machine (an apply of the base writes that file); `brew bundle cleanup` against that same file to prune (dry-run first).
 
 # --- role apps ---
 # cask "some-app"
