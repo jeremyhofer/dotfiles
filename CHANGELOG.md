@@ -1148,7 +1148,7 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    echo "== 17 login places that are here, names only"
    grep -v '^#' "$b/setup/login-places" | while IFS="$(printf '\t')" read -r p n; do [ -n "$p" ] && [ -e "$HOME${p#"~"}" ] && echo "$p ($n)"; done
    echo "== 18 files and folders in the base's checkout that would land by mistake"; git -C "$b" -c core.quotePath=false ls-files --others -- home | grep -v __pycache__/
-   ( cd "$b" && find home -name __pycache__ -prune -o -type d -exec sh -c '[ -z "$(find "$1" -name __pycache__ -prune -o ! -type d -print)" ]' sh {} \; -print -prune 2>/dev/null | sed 's|$|/|' )
+   ( cd "$b" && find home -name __pycache__ -prune -o -type d -exec sh -c '[ -z "$(find "$1" -name __pycache__ -prune -o ! -type d -print)" ]' sh {} \; -print -prune | sed 's|$|/|' )
    echo "== 19 lists of Homebrew's own places"; for f in .homebrew/Brewfile .Brewfile; do [ -e "$HOME/$f" ] && echo "~/$f"; done
    echo "== 20 places of the layer that may name an old place of the base"; [ -z "$o" ] || grep -rnIE --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules 'Brewfile|bootstrap-mac|share/chezmoi/' "$o"
    echo "== 21 scripts that the layer's record names"; [ -z "$o" ] || chezmoi-overlay state get-bucket --bucket=scriptState | grep -c runAt
@@ -1203,15 +1203,15 @@ Where there is no private layer, do step 1 and go to part 3.
 
    - If the folder exists already and "saved" was printed for it, go on. The first copy is the good one, so don't save again.
    - If the folder exists and "saved" never printed, give the folder another name and run the block again.
-   - **Only where heading 18 names a file or a folder:** the user moves it out of the base's checkout, with this block. No file is deleted: each run moves what it finds into a new folder, `~/dotfiles-before/stray.…`. Right: the last line is "no stray file is left".
+   - **Only where heading 18 names a file or a folder:** the user moves it out of the base's checkout, with this block. No file is deleted: each run moves what it finds into a new folder, `~/dotfiles-before/stray.…`. Right: the last line is "no stray file is left". If it isn't, mend what the errors above it name, and run the block again.
 
      ```sh
      ( cd ~/.local/share/chezmoi && s=$(mktemp -d ~/dotfiles-before/stray.XXXXXX) || exit 1
-       stray() { git -c core.quotePath=false ls-files --others -- home | grep -v __pycache__/; }
-       bare() { find home -name __pycache__ -prune -o -type d -exec sh -c '[ -z "$(git --literal-pathspecs ls-files -- "$1")" ]' sh {} \; -print -prune; }
+       stray() { t=$(git -c core.quotePath=false ls-files --others -- home) || { echo "git failed" >&2; return; }; printf '%s\n' "$t" | grep -v -e __pycache__/ -e '^$'; }
+       bare() { find home -name __pycache__ -prune -o -type d -exec sh -c 't=$(git --literal-pathspecs ls-files -- "$1") || { echo "git failed: $1" >&2; exit 1; }; [ -z "$t" ]' sh {} \; -print -prune; }
        move() { while IFS= read -r f; do mkdir -p "$s/$(dirname "$f")" && mv "$f" "$s/$f"; done; }
        bare | move; stray | move
-       [ -z "$(stray; bare)" ] && echo "no stray file is left" )
+       [ -z "$({ stray; bare; } 2>&1)" ] && echo "no stray file is left" )
      ```
    - **Only where heading 19 names `~/.homebrew/Brewfile`:** its copy is in `files.tar` now. Move its lines to `dot_dotlocal/Brewfile.role` of the private layer, in step 2.
 2. Make a branch in the private layer's checkout, `~/.local/share/chezmoi-overlay`. Make only the changes that part 1's output calls for:

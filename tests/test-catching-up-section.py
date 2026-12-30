@@ -336,6 +336,46 @@ def test_the_stray_block_says_nothing_is_left_only_where_that_is_so(home):
     need((base / "home/bare").is_dir() and "no stray file is left" not in out, "stray: the last line, with a folder left")
 
 
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+@pytest.mark.parametrize("failing", ["*", "*--others*", '*"ls-files -- home"', '*"ls-files -- home/d"',
+                                     '*"ls-files -- home/bare"'])
+def test_where_git_fails_the_stray_block_moves_nothing_that_git_did_not_call_untracked(home, shell, failing):
+    base = checkout_with_strays(home)
+    home.put(".local/share/chezmoi/home/d/new.log", "x")
+    (base / "home/bare").mkdir()
+    (home.root / "dotfiles-before").mkdir()
+    text = block("dotfiles-before/stray")
+    home.tool("git", 'case "$*" in %s) exit 128;; esac\nexec "%s" "$@"' % (failing, shutil.which("git")))
+    _code, out = home.run(text, shell)
+    need("no stray file is left" not in out, "stray: the last line, though git failed")
+    for name in STAYS:
+        need(name == "docs/bare" or (base / name).exists(), "stray: moved, though git failed: " + name)
+    if failing == "*":
+        need((base / "home/d/new.log").exists() and (base / "home/bare").is_dir(), "stray: moved with no word of git")
+    if failing.endswith('home/bare"'):
+        need((base / "home/bare").is_dir(), "stray: moved the folder that git failed on")
+    (home.tools / "git").unlink()
+    code, out = home.run(text, shell)
+    need(code == 0 and out.rstrip().endswith("no stray file is left"), "stray: run again, no last line")
+
+
+def test_the_first_look_shows_a_folder_that_it_cannot_read(home):
+    home.tool("apply-status", "echo 'base deployed head abc'")
+    home.lists([], [".dot/a"])
+    home.tool("defaults", "exit 1")
+    base = checkout_with_strays(home)
+    home.put(".local/share/chezmoi/tests/apply-suites.py", "")
+    locked = base / "home/locked"
+    locked.mkdir(mode=0)
+    try:
+        if os.access(locked, os.R_OK):
+            pytest.skip("this user reads every folder")
+        _code, out = home.run(block("== 1 the last apply"))
+    finally:
+        locked.chmod(0o700)
+    need(re.search(r"(?m)^find: .*home/locked", out), "look: heading 18 hides the error of find")
+
+
 def test_the_entry_of_the_move_finds_a_stray_file_and_an_empty_folder(home):
     base = checkout_with_strays(home)
     home.put(".local/share/chezmoi/home/new.log", "x")
