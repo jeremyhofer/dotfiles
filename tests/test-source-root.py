@@ -12,6 +12,8 @@
 * The scripts that would run are, for each switch, those of the time before the files moved into the
   folder. .chezmoiignore names a script by its place, so a line that misses it switches the script on
   without a word.
+* Each script runs as often as it is meant to: once, at a change of its text, or always.
+* What mise and Python leave in the folder never lands, and the nightly run is given the checkout's top.
 * Git ignores below the folder what it ignored beside the same files before, and no list at the top names an
   old place.
 * The Brewfile lands on macOS only, with the bytes of the checkout's copy.
@@ -323,6 +325,56 @@ def test_each_script_says_when_it_runs():
     """A script with neither word runs among the files by its path, and this folder sorts first."""
     names = [p.name for p in (ROOT / source_path("run_x")).parent.iterdir() if p.name.startswith("run_")]
     assert names and all(re.search(r"_(?:before|after)_", n) for n in names), names
+
+
+# Which scripts run once, and which again where their text changed. The rest run at each apply.
+ONCE = {"deploy-layer-fragment.sh", "setup-dev-tls.sh", "setup-overlay.sh"}
+ON_CHANGE = {"announce-sandbox-lock.sh", "generate-worktrunk-config.sh", "install-git-hooks.sh", "load-disk-audit-agent.sh",
+             "load-machine-snapshot-agent.sh", "load-nightly-audit-agent.sh", "reload-launchagents.sh",
+             "start-user-timers.sh", "trust-mise-configs.sh", "verify-skill-externals.sh"}
+
+
+def test_each_script_runs_as_often_as_it_is_meant_to():
+    """A step for one time, such as the one that writes certificates, must not run at each change of its text."""
+    found = {"once_": set(), "onchange_": set(), None: set()}
+    for path in (ROOT / source_path("run_x")).parent.glob("run_*"):
+        words = re.fullmatch(r"run_(once_|onchange_)?(?:before_|after_)?(.+?)(?:\.tmpl)?", path.name)
+        found[words[1]].add(words[2])
+    assert found["once_"] == ONCE and found["onchange_"] == ON_CHANGE and found[None], found
+
+
+# --- what lies in the folder and never lands -----------------------------------------------------
+
+@needs_chezmoi
+@pytest.mark.parametrize("name", ["mise.toml", "mise.local.toml", "__pycache__/x.pyc",
+                                  source_path("private_dot_local/bin/__pycache__/x.pyc").removeprefix(SOURCE_DIR + "/")])
+def test_a_file_that_a_tool_leaves_in_the_folder_does_not_land(tmp_path, tree, name):
+    """`mise use` writes the first two, and Python the others. The control has a name that no line holds."""
+    for made in (name, name.replace("mise", "other").replace("__pycache__", "other")):
+        path = tree / SOURCE_DIR / made
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("x")
+    listing = chezmoi(tmp_path, tree, {}, "managed")
+    assert listing.returncode == 0, listing.stderr
+    lines = listing.stdout.split("\n")
+    assert [line for line in lines if re.search(r"(^|/)other", line)], "the control didn't land, so nothing was judged"
+    assert not [line for line in lines if re.search(r"(^|/)(mise\.|__pycache__)", line)]
+
+
+# --- the nightly run -----------------------------------------------------------------------------
+
+@needs_chezmoi
+@pytest.mark.parametrize("system, target, line", [
+    ("linux", ".config/systemd/user/dotfiles-nightly-audit.service", "Environment=DOTFILES_NIGHTLY_SOURCE={}\n"),
+    ("darwin", "Library/LaunchAgents/local.dotfiles.nightly-audit.plist", "<string>{}</string>\n")])
+def test_the_nightly_run_is_given_the_checkouts_top(tmp_path, tree, system, target, line):
+    """It tests the commit in that folder, and `tests/` is not below home/."""
+    git(tree, "init", "-q")
+    out = tmp_path / "out"
+    done = chezmoi(tmp_path, tree, {"nightlyAudit": True}, "cat", "--output", str(out), str(tmp_path / "home" / target),
+                   system=system)
+    assert done.returncode == 0, done.stderr
+    assert line.format(tree) in out.read_text() and f"{tree}/{SOURCE_DIR}" not in out.read_text()
 
 
 # --- the Brewfile ------------------------------------------------------------------------------
