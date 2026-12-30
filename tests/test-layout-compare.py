@@ -129,7 +129,11 @@ class Trees:
                     file.unlink()
         for folder in ("home", "bin", "tmp"):
             (tmp / folder).mkdir()
-        (tmp / "bin" / "python3").symlink_to(shutil.which("python3"))
+        # The settings script runs both. A Mac may have jq in Homebrew's folder only.
+        for name in ("python3", "jq"):
+            if not (program := shutil.which(name)):
+                pytest.fail(f"{name} is not installed, so nothing was compared", pytrace=False)
+            (tmp / "bin" / name).symlink_to(program)
         (tmp / "bin" / "mise").write_text("#!/bin/sh\nexit 0\n")
         (tmp / "bin" / "mise").chmod(0o755)
 
@@ -297,6 +301,26 @@ def test_an_allowed_difference_that_no_longer_occurs_fails():
     allowed = {"a": (BOTH, "1", "why"), "b": (LINUX, "2", "why")}
     seen = {("a", "linux"): {"1": ["-x"]}, ("b", "linux"): {"2": ["-y"]}}
     assert wrong(seen, allowed) == ["a (darwin) is allowed to differ, and doesn't any more: drop it"]
+
+
+def test_jq_is_found_where_the_machine_has_it(tmp_path, monkeypatch):
+    """The settings script needs it, and a Mac may have it in Homebrew's folder only."""
+    own = tmp_path / "opt" / "jq"
+    own.parent.mkdir()
+    own.write_text("#!/bin/sh\necho own\n")
+    own.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{own.parent}:{os.environ['PATH']}")
+    made = Trees(tmp_path)
+    assert shutil.which("jq", path=made.env()["PATH"]) == str(tmp_path / "bin" / "jq")
+    assert os.path.realpath(tmp_path / "bin" / "jq") == os.path.realpath(own)
+
+
+@pytest.mark.parametrize("name", ["jq", "python3"])
+def test_a_missing_program_is_named(tmp_path, monkeypatch, name):
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda asked, *rest, **more: None if asked == name else which(asked, *rest, **more))
+    with pytest.raises(pytest.fail.Exception, match=f"{name} is not installed"):
+        Trees(tmp_path)
 
 
 def test_a_clone_without_the_old_commit_fails(tmp_path):
