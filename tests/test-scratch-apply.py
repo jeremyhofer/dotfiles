@@ -2035,7 +2035,7 @@ class Rehearsal(Applied):
             file.write(line)
         if without:
             (source / Path(without).name).unlink()
-        return self.commit(source, "the way back")
+        return self.commit(source, "chore: take the move back")    # a commit message check runs after init
 
     def make_the_layer(self):
         """The layer's repository, whose main stands before the move, and its three commits."""
@@ -2135,6 +2135,82 @@ def shown(before, after, address=None):
     return "\n".join("{}: {} -> {}".format(n, before.get(n, "not there"), after.get(n, "not there")) for n in names)
 
 
+# The one file that an apply merges, where the move may leave a rule behind, and the layer's own list of
+# what its move changes.
+SETTINGS = ".claude/settings.json"
+LAYER_LIST = "tests/test-layout-compare.py"
+# Run in a process of its own: the list imports the layer's helpers, whose names the base's have too.
+READ_THE_LIST = r"""import json, runpy, sys
+allowed = runpy.run_path(sys.argv[1]).get("ALLOWED", {})
+print("\n" + json.dumps([name for name, (systems, _digests, _reason) in allowed.items() if "linux" in systems]))
+"""
+
+
+def allowed_by_the_layer(scratch, repository, commit, address=None):
+    """The paths of Linux that the layer's ALLOWED names at COMMIT, read from an export of that commit:
+    its checkout holds whichever commit the test before left there."""
+    export = Path(tempfile.mkdtemp(prefix="layer-list-", dir=scratch.root))
+    scratch.must("git", "-C", str(repository), "archive", "-o", str(export / "commit.tar"), commit, address=address)
+    (export / "tree").mkdir()
+    scratch.must("tar", "-x", "-f", str(export / "commit.tar"), "-C", str(export / "tree"), address=address)
+    listed = export / "tree" / LAYER_LIST
+    if not os.path.lexists(listed):
+        return set()
+    done = scratch.run(sys.executable, "-I", "-B", "-c", READ_THE_LIST, str(listed))
+    if done.returncode:    # without what it said, which holds paths of the layer
+        raise AssertionError("the layer's list of meant changes does not load")
+    return set(json.loads(done.stdout.splitlines()[-1]))
+
+
+def unmeant(before, after, meant, address=None):
+    """shown(), without the paths that the layer's list names. The settings get no exception."""
+    meant = set(meant) - {SETTINGS}
+    return shown(*({name: what for name, what in each.items() if name not in meant} for each in (before, after)),
+                 address)
+
+
+def only_denies_more(start, end):
+    """Is END the settings of START, both as text, but for rules more in permissions.deny?"""
+    try:
+        start, end = json.loads(start), json.loads(end)
+        held = start.get("permissions", {}).get("deny", [])
+        if "deny" in end.get("permissions", {}):
+            if [rule for rule in end["permissions"]["deny"] if rule in held] != held:
+                return False
+            end["permissions"]["deny"] = held
+    except ValueError:
+        return False
+    return json.dumps(start, sort_keys=True) == json.dumps(end, sort_keys=True)
+
+
+def but_for_the_rules_that_stay(start, end, start_file, end_file):
+    """The photo END, with START's settings where the two files differ only by rules that END denies more,
+    and have the same rights."""
+    before, after = start.get(SETTINGS), end.get(SETTINGS)
+    if (before and after and before.split(" ")[0] == after.split(" ")[0]
+            and not (start_file.is_symlink() or end_file.is_symlink())
+            and only_denies_more(start_file.read_text(), end_file.read_text())):
+        return end | {SETTINGS: before}
+    return end
+
+
+def assert_the_way_back_gives_the_start(run, end):
+    """END is the home folder after the way back. A real layer's rules may stay in the settings then: the
+    way back applies the base while the layer's newer rules are deployed, and the script that writes the
+    settings does not run again. The base's next apply takes them out, so after it nothing differs."""
+    if run.address:
+        end = but_for_the_rules_that_stay(run.start, end, run.kept / "start" / SETTINGS, run.home / SETTINGS)
+    said = shown(run.start, end, run.address)
+    assert not said, said
+    said = shown(run.start, run.apply("4 the base once more", layer=False), run.address)
+    assert not said, said
+
+
+def assert_the_fault_is_seen(start, end, named, address):
+    if named not in shown(start, end):    # raised, not asserted: pytest would print every path
+        raise AssertionError("the fault was not seen: {}\n{}".format(named, shown(start, end, address)))
+
+
 def test_the_move_of_the_base_changes_only_what_is_meant(moved):
     changed = differences(moved.start, moved.under_the_old_layer)
     assert changed, "the base's move changed nothing, so it was not applied"
@@ -2145,7 +2221,8 @@ def test_the_move_of_the_base_changes_only_what_is_meant(moved):
 
 def test_the_move_of_a_layer_changes_nothing(moved):
     assert (moved.home / CHECKOUTS[1] / ".chezmoiroot").exists()
-    said = shown(moved.under_the_old_layer, moved.both_moved, moved.address)
+    meant = allowed_by_the_layer(moved.scratch, moved.origin, moved.layer[1], moved.address)
+    said = unmeant(moved.under_the_old_layer, moved.both_moved, meant, moved.address)
     assert not said, said
 
 
@@ -2156,8 +2233,7 @@ def test_the_way_back_gives_the_start_again(moved, capsys):
     end = run.apply("4 the way back")
     assert not (run.source / ".chezmoiroot").exists() and (run.source / "home/__pycache__/x.pyc").exists()
     assert not (run.home / "home").exists(), "the apply made a folder ~/home"
-    said = shown(run.start, end, run.address)
-    assert not said, said
+    assert_the_way_back_gives_the_start(run, end)
     # Each script that runs once for each text has a record of its old name, so none of them runs again.
     assert run.ran["4 the way back, the base"] == run.ran["3 the layer moved, the base"]
     with capsys.disabled():
@@ -2185,7 +2261,137 @@ def test_a_fault_in_the_way_back_is_seen(moved, fault, named):
     run = moved
     run.return_to("moved")
     run.go(base=run.take_back(run.base[0], **fault), layer=run.layer[2])
-    assert named in shown(run.start, run.apply("a fault, " + named))
+    assert_the_fault_is_seen(run.start, run.apply("a fault, " + named), named, run.address)
+
+
+# --- the two exceptions of the rehearsal, which need no apply --------------------------------------------
+
+def held(name, rights="644"):
+    return {name: rights + " " + name}
+
+
+def test_a_path_that_the_layers_list_does_not_name_is_refused():
+    before = {".listed": "644 a", ".other": "644 a", SETTINGS: "644 a", "managed by the base: .listed": "managed"}
+    assert not unmeant(before, before | {".listed": "644 b"}, {".listed"})
+    for name in (".other", SETTINGS):
+        assert unmeant(before, before | {name: "644 b"}, {".listed", SETTINGS}).startswith(name + ":")
+    gone = {name: what for name, what in before.items() if not name.startswith("managed")}
+    assert "managed by the base: .listed" in unmeant(before, gone, {".listed"})
+    assert unmeant(before, before | held(".made-up/name"), {".listed"}, "/made-up/layer") == "1 paths differ"
+
+
+def a_layer(scratch, files):
+    """A repository that holds FILES, {path: text}, and its commit."""
+    repo = Path(tempfile.mkdtemp(dir=scratch.root))
+    scratch.must("git", "init", "-q", "-b", "main", str(repo))
+    for name, text in ({"README.md": "made up\n"} | files).items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    scratch.must("git", "-C", str(repo), "add", "-A")
+    scratch.must("git", "-C", str(repo), *COMMITTER, "commit", "-q", "-m", "chore: made up")
+    return repo, scratch.must("git", "-C", str(repo), "rev-parse", "HEAD").strip()
+
+
+# The layer's list imports the layer's own helper, which has the name of one of the base's.
+A_LIST = """import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from source_dir import MADE_UP
+print("a list may say something")
+ALLOWED = {
+    MADE_UP: (("linux", "darwin"), ("0",), "made up"),
+    ".made-up.sh": (("linux",), ("0",), "made up"),
+    ".made-up-mac": (("darwin",), ("0",), "made up"),
+}
+"""
+
+
+def test_the_layers_list_is_read_at_its_commit_for_linux_alone(scratch):
+    repo, commit = a_layer(scratch, {LAYER_LIST: A_LIST, "tests/lib/source_dir.py": 'MADE_UP = ".made-up"\n'})
+    (repo / LAYER_LIST).write_text('ALLOWED = {".later": (("linux",), (), "")}\n')    # the checkout is not read
+    assert allowed_by_the_layer(scratch, repo, commit) == {".made-up", ".made-up.sh"}
+
+
+@pytest.mark.parametrize("files", [{}, {LAYER_LIST: "OTHER = 1\n"}], ids=["no file", "no list"])
+def test_a_layer_without_a_list_gets_no_exception(scratch, files):
+    assert allowed_by_the_layer(scratch, *a_layer(scratch, files)) == set()
+
+
+@pytest.mark.parametrize("text", ["import made_up_module_that_is_not_there\n", "ALLOWED = {'.a': 1}\n", "(\n"],
+                         ids=["a missing import", "another form", "no Python"])
+def test_a_list_that_does_not_load_fails_and_names_no_path(scratch, text):
+    repo, commit = a_layer(scratch, {LAYER_LIST: text})
+    with pytest.raises(AssertionError) as failure:
+        allowed_by_the_layer(scratch, repo, commit)
+    assert "/" not in str(failure.value) and "does not load" in str(failure.value)
+
+
+START = {"permissions": {"deny": ["one", "two"], "allow": ["a"]}, "other": True}
+
+
+def a_way_back(tmp_path, after, again=None, address="/made-up/layer", rights="600"):
+    """A rehearsal whose way back left the settings AFTER, and the base's next apply AGAIN."""
+    def settings(folder, value):
+        (folder / SETTINGS).parent.mkdir(parents=True, exist_ok=True)
+        (folder / SETTINGS).write_text(json.dumps(value, indent=1))
+        return {SETTINGS: "600 " + fingerprint(folder / SETTINGS)}
+
+    run = argparse.Namespace(kept=tmp_path / "kept", home=tmp_path / "home", address=address, applied=[])
+    run.start = settings(run.kept / "start", START)
+    end = settings(run.home, after)
+    end[SETTINGS] = rights + end[SETTINGS][3:]
+
+    def apply(stage, layer=True):
+        run.applied.append(layer)
+        return settings(run.home, START if again is None else again)
+
+    run.apply = apply
+    return run, end
+
+
+def with_deny(*rules, **more):
+    return {"permissions": {"deny": list(rules), "allow": ["a"]}, "other": True} | more
+
+
+def test_a_rule_that_stays_is_allowed_until_the_base_is_applied_again(tmp_path):
+    run, end = a_way_back(tmp_path, with_deny("one", "new", "two"))
+    assert_the_way_back_gives_the_start(run, end)
+    assert run.applied == [False]    # the base alone
+
+
+@pytest.mark.parametrize("after", [
+    with_deny("one", "two", other=False), with_deny("one", "two", other=1), with_deny("one", "two", added="x"),
+    {"permissions": {"deny": ["one", "two"], "allow": ["a", "b"]}, "other": True},
+    with_deny("one", "new"), with_deny("two", "one"), with_deny("one", "two", "one"),
+], ids=["another value", "another type", "another key", "another list", "a rule lost", "a rule moved", "a rule twice"])
+def test_another_change_of_the_settings_after_the_way_back_is_refused(tmp_path, after):
+    run, end = a_way_back(tmp_path, after)
+    with pytest.raises(AssertionError, match="1 paths differ"):
+        assert_the_way_back_gives_the_start(run, end)
+
+
+@pytest.mark.parametrize("kind", [{"address": None}, {"rights": "644"}], ids=["the made-up layer", "other rights"])
+def test_the_rule_that_stays_is_refused(tmp_path, kind):
+    run, end = a_way_back(tmp_path, with_deny("one", "two", "new"), **kind)
+    with pytest.raises(AssertionError, match="differ|settings"):
+        assert_the_way_back_gives_the_start(run, end)
+
+
+def test_a_rule_still_there_after_the_base_is_applied_again_is_refused(tmp_path):
+    more = with_deny("one", "two", "new")
+    run, end = a_way_back(tmp_path, more, again=more)
+    with pytest.raises(AssertionError, match="1 paths differ"):
+        assert_the_way_back_gives_the_start(run, end)
+    assert run.applied == [False]
+
+
+def test_a_fault_that_is_not_seen_names_no_path_of_a_real_layer():
+    start = held(".made-up/name")
+    end = {".made-up/name": "644 other"}
+    with pytest.raises(AssertionError) as failure:
+        assert_the_fault_is_seen(start, end, "home: not there", "/made-up/layer")
+    assert "home: not there" in str(failure.value) and ".made-up" not in str(failure.value)
+    assert_the_fault_is_seen(start, end, ".made-up/name: ", "/made-up/layer")
 
 
 def test_the_commits_of_a_layer_need_its_address(capsys, tmp_path):
