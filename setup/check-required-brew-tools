@@ -18,12 +18,13 @@
 # chezmoi binary itself: PATH first, then the known install prefixes.
 #
 # Usage: check-required-brew-tools [BREWFILE]
-#   BREWFILE defaults to the Brewfile next to this script's parent directory (the base repo root).
+#   BREWFILE defaults to home/dot_homebrew/Brewfile of the checkout this script is in, never the
+#   copy in the home folder: before an apply that one is still the old list.
 #   BREW_PREFIXES overrides the colon-separated prefix list searched after PATH -- set by tests to
 #   point at a fixture directory instead of the real Homebrew locations.
 set -eu
 
-BREWFILE=${1:-"$(cd "$(dirname "$0")/.." && pwd)/Brewfile"}
+BREWFILE=${1:-"$(cd "$(dirname "$0")/.." && pwd)/home/dot_homebrew/Brewfile"}
 
 if [ ! -f "$BREWFILE" ]; then
   printf 'check-required-brew-tools: no Brewfile at %s\n' "$BREWFILE" >&2

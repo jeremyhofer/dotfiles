@@ -55,4 +55,19 @@ out=$(env -i PATH="$pathdir:/usr/bin:/bin" BREW_PREFIXES="$tmp/no-such-prefix" s
 out=$(env -i PATH="/usr/bin:/bin" sh "$script" "$tmp/no-such-Brewfile" 2>&1) && rc=0 || rc=$?
 [ "$rc" -eq 2 ] || { echo "FAIL: expected exit 2 for a missing Brewfile, got rc=$rc"; echo "$out"; exit 1; }
 
+# --- with no list named, the one of the checkout this program is in; none at the checkout's top ---
+SOURCE_DIR=$(python3 "$here/source_dir.py")
+list="${SOURCE_DIR}dot_homebrew/Brewfile"
+mkdir -p "$tmp/top/setup" "$tmp/top/$(dirname "$list")" "$tmp/home/.homebrew"
+cp "$script" "$tmp/top/setup/"
+echo 'brew "only-in-the-checkout" # REQUIRED' > "$tmp/top/$list"
+echo 'brew "only-in-the-home" # REQUIRED' > "$tmp/home/.homebrew/Brewfile"
+check() { env -i HOME="$tmp/home" PATH="/usr/bin:/bin" BREW_PREFIXES="$tmp/no-such-prefix" sh "$tmp/top/setup/check-required-brew-tools" 2>&1; }
+out=$(check) && rc=0 || rc=$?
+[ "$rc" -eq 1 ] || { echo "FAIL: the checkout's list was not read, got rc=$rc"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q 'not on PATH: only-in-the-checkout$' || { echo "FAIL: another list was read"; echo "$out"; exit 1; }
+mv "$tmp/top/$list" "$tmp/top/Brewfile"
+out=$(check) && rc=0 || rc=$?
+[ "$rc" -eq 2 ] || { echo "FAIL: expected exit 2 with a list only at the checkout's top, got rc=$rc"; echo "$out"; exit 1; }
+
 echo PASS

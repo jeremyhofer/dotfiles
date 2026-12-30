@@ -33,6 +33,9 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from source_dir import source_path  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "setup" / "bootstrap-mac.sh"
 PIN = "26.13.0"
@@ -338,7 +341,7 @@ def test_the_other_stages_take_their_files_from_the_checkout_above_the_script(m)
     r = m.run("bundle", "chezmoi")
     assert r.returncode == 0, r.stderr
     assert m.log.read_text().splitlines() == [
-        f"brew bundle --file {m.repo}/Brewfile", f"chezmoi --no-pager init {m.repo} --verbose",
+        f"brew bundle --file {m.repo / source_path('dot_homebrew/Brewfile')}", f"chezmoi --no-pager init {m.repo} --verbose",
         f"safe-apply of {m.repo}"]
 
 

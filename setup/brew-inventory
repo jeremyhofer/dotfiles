@@ -30,7 +30,7 @@ set -eu
 # path containing "//". Harmless for file I/O and fatal the moment such a path is compared
 # textually against one a tool reports back normalized. Strip it once, here.
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
-BASE_DEFAULT="$(cd "$(dirname "$0")/.." && pwd)/Brewfile"
+BASE_DEFAULT="$(cd "$(dirname "$0")/.." && pwd)/home/dot_homebrew/Brewfile"
 mode=full
 base="$BASE_DEFAULT"
 while [ $# -gt 0 ]; do

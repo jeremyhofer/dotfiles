@@ -52,6 +52,19 @@ entry that names another entry "below" can mean one in an archive.
 
 Entries are newest first.
 
+## 2026-12-29 (macOS: the Brewfile lands as `~/.homebrew/Brewfile`; ACTION for a layer that names its old place)
+
+- **What moved.** The base's `Brewfile` is now `home/dot_homebrew/Brewfile` in this repository. An apply
+  on macOS writes it to `~/.homebrew/Brewfile`, so `brew bundle --global` works from any folder. Nothing
+  lands on Linux.
+- **ACTION for a private layer.** Search it for `share/chezmoi/Brewfile` and `chezmoi source-path)/Brewfile`,
+  and mend each one that you find. Nothing is left at the old place.
+- **If the machine has a `~/.homebrew/Brewfile` of its own**, move its lines to `~/.dotlocal/Brewfile.role`
+  in the private layer before the apply, which replaces it.
+- **After a pull, before the apply,** the deployed copy is still the old list. Install from the
+  repository's copy: `brew bundle --file ~/.local/share/chezmoi/home/dot_homebrew/Brewfile`. The check
+  before an apply reads that copy too, and prints the command when a required tool is missing.
+
 ## 2026-12-29 (all that chezmoi reads moves into `home/`; the script `install-git-hooks` gets a new name)
 
 - **What moved.** Every file that chezmoi reads is below `home/` in this repository, and the scripts are

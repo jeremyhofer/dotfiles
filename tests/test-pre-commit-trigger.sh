@@ -46,7 +46,7 @@ echo "== the suite runs for anything that deploys or runs"
 for p in "${SOURCE_DIR}private_dot_local/bin/executable_tool" setup/overlay-doctor tests/test-x.sh \
          "${SOURCE_DIR}dot_claude/modify_settings.json.tmpl" "${SOURCE_DIR}dot_claude/skills/demo/SKILL.md" \
          "${SOURCE_DIR}dot_gitconfig" "${SOURCE_DIR}.chezmoitemplates/zshrc.x" "${SCRIPTS_DIR}run_onchange_install-x.sh.tmpl" \
-         overlay-skeleton/x.example "${SOURCE_DIR}dot_zshrc.tmpl" "${SOURCE_DIR}.chezmoi.toml.tmpl" .chezmoiroot Brewfile; do
+         overlay-skeleton/x.example "${SOURCE_DIR}dot_zshrc.tmpl" "${SOURCE_DIR}.chezmoi.toml.tmpl" .chezmoiroot "${SOURCE_DIR}dot_homebrew/Brewfile"; do
   [ "$(try "$p")" != 0 ] && ok "$p runs the suite" || bad "$p runs the suite" "the hook skipped it"
 done
 

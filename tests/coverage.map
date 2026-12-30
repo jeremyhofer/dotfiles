@@ -500,6 +500,10 @@ refs test-nested-data-cli.py        home/.chezmoi.toml.tmpl home/.chezmoidata.ya
 refs test-overlay-checks.py         home/.chezmoiignore home/.chezmoiremove
 refs test-scaffold-overlay.sh       home/.chezmoiignore
 refs test-external-pins.py          dot_claude/skills/dotfiles-update
+refs test-brew-inventory.sh             home/dot_homebrew/Brewfile
+refs test-check-required-brew-tools.sh  home/dot_homebrew/Brewfile
+refs test-bootstrap-mac.py              home/dot_homebrew/Brewfile
+refs test-pre-commit-trigger.sh         home/dot_homebrew/Brewfile
 
 # --- shipped, read by no suite -------------------------------------------------------------------
 # Documentation: the commit hook skips a commit that stages nothing else.
@@ -508,7 +512,6 @@ exempt docs/** *.md setup/README.md
 exempt tests/*.parity.md
 # Tools with no suite of their own; the tree checks above still read them.
 exempt home/private_dot_local/bin/executable_git-merge-diff home/private_dot_local/bin/executable_nvim-healthdump
-exempt Brewfile
 # Install scripts chezmoi runs at apply time; no suite renders them.
 exempt home/.chezmoiscripts/run_*.sh home/.chezmoiscripts/run_*.sh.tmpl
 # chezmoi metadata and fragments no suite reads.
@@ -536,5 +539,5 @@ test-source-paths.py  tests/source_dir.py
 tree test-source-paths.py **
 
 # --- the source folder itself: its entries, its scripts for each switch, the apply and the Git hooks
-test-source-root.py  .chezmoiroot home/.chezmoiscripts/** home/.chezmoiignore home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/** home/.chezmoitemplates/** home/private_dot_local/bin/** home/dot_config/** tests/source_copy.py
+test-source-root.py  .chezmoiroot home/.chezmoiscripts/** home/.chezmoiignore home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/** home/.chezmoitemplates/** home/private_dot_local/bin/** home/dot_config/** home/dot_homebrew/** home/dot_gitconfig setup/check-required-brew-tools tests/source_copy.py
 tree test-source-root.py **

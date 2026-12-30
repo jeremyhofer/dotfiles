@@ -58,9 +58,9 @@ ensure_bundle() {
   # The base Brewfile is the standalone standard and self-includes the machine's optional private
   # role file, so one bundle installs both. Before the overlay is applied that role file is absent
   # and this is base-only (re-run after the guarded apply to pick the role up). Cleanup mirrors this:
-  #   brew bundle cleanup --file "$REPO_DIR/Brewfile"   (dry-run; add --force to apply)
+  #   brew bundle cleanup --file "$REPO_DIR/home/dot_homebrew/Brewfile"   (dry-run; add --force to apply)
   # --adopt: adopt an already-installed app into brew mgmt instead of erroring on conflict.
-  HOMEBREW_CASK_OPTS="--adopt" brew bundle --file "$REPO_DIR/Brewfile"
+  HOMEBREW_CASK_OPTS="--adopt" brew bundle --file "$REPO_DIR/home/dot_homebrew/Brewfile"
 }
 
 # --- Is this machine switched to mise? miseActive in the [data] of the generated base chezmoi config,

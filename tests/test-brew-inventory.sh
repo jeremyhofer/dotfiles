@@ -8,6 +8,8 @@ set -eu
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
 script="$here/../setup/brew-inventory"
+SOURCE_DIR=$(python3 "$here/source_dir.py")
+list="${SOURCE_DIR}dot_homebrew/Brewfile"
 tmp=$(mktemp -d "$_TMP/test-brew-inventory.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 
 # Fake brew: respond to `brew bundle dump ...` with a canned Brewfile snapshot.
@@ -36,12 +38,19 @@ if printf '%s\n' "$dout" | grep -qF 'brew "git"'; then echo "FAIL delta: git sho
 if printf '%s\n' "$dout" | grep -qF 'cask "brave-browser"'; then echo "FAIL delta: brave should be dropped (in base)"; exit 1; fi
 
 # --- without a base named, the list is the one of the checkout this program is in, wherever that is ---
-mkdir -p "$tmp/elsewhere/setup" "$tmp/home/.local/share/chezmoi"
+other="$tmp/home/.local/share/chezmoi"
+mkdir -p "$tmp/elsewhere/setup" "$tmp/elsewhere/$(dirname "$list")" "$other/$(dirname "$list")" "$tmp/home/.homebrew"
 cp "$script" "$tmp/elsewhere/setup/"
-printf 'brew "git"\n' > "$tmp/elsewhere/Brewfile"
-printf 'brew "neovim"\n' > "$tmp/home/.local/share/chezmoi/Brewfile"
+printf 'brew "git"\n' > "$tmp/elsewhere/$list"
+for f in "$other/$list" "$tmp/home/.homebrew/Brewfile"; do printf 'brew "neovim"\n' > "$f"; done
 eout=$(HOME="$tmp/home" PATH="$tmp:$PATH" sh "$tmp/elsewhere/setup/brew-inventory" --delta)
 printf '%s\n' "$eout" | grep -qF 'brew "neovim"' || { echo "FAIL default base: neovim is not in this checkout's list"; exit 1; }
 if printf '%s\n' "$eout" | grep -qF 'brew "git"'; then echo "FAIL default base: git is in this checkout's list"; exit 1; fi
+
+# --- a list at the checkout's top is no longer read, not even where the right one is missing ---
+mv "$tmp/elsewhere/$list" "$tmp/elsewhere/Brewfile"
+gone=$(HOME="$tmp/home" PATH="$tmp:$PATH" sh "$tmp/elsewhere/setup/brew-inventory" --delta 2>&1) && rc=0 || rc=$?
+[ "$rc" -eq 2 ] || { echo "FAIL old place: expected exit 2, got $rc"; exit 1; }
+printf '%s\n' "$gone" | grep -qF "$tmp/elsewhere/$list" || { echo "FAIL old place: the missing list is not named"; exit 1; }
 
 echo PASS

@@ -56,6 +56,8 @@ mise.local.toml
 {{ if ne .chezmoi.os "darwin" }}
 # --- macOS-only, ignored elsewhere: launchd agents (Linux runs the systemd user timers instead) ---
 Library
+# The Brewfile, which `brew bundle --global` reads there.
+.homebrew
 {{ end }}
 
 # --- Per-machine switches, each a key in the [data] of the generated config, never prompted (the

@@ -12,6 +12,7 @@
 * The scripts that would run are, for each switch, those of the time before the files moved into the
   folder. .chezmoiignore names a script by its place, so a line that misses it switches the script on
   without a word.
+* The Brewfile lands on macOS only, with the bytes of the checkout's copy.
 * The generated configuration names the apply hooks at the checkout's top, and a failing one stops the
   apply.
 * The hook installer writes both Git hooks from a checkout whose files are in the folder. It ends with an
@@ -47,7 +48,7 @@ needs_chezmoi = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installe
 ENTRIES = set("""
     .chezmoi.toml.tmpl .chezmoidata .chezmoidata.yaml .chezmoiexternal.toml.tmpl .chezmoiignore .chezmoiremove
     .chezmoiscripts .chezmoitemplates dot_Xresources.tmpl dot_claude dot_config dot_editorconfig dot_gitconfig
-    dot_ssh dot_tmux.conf dot_xbindkeysrc dot_xinitrc dot_zprofile.tmpl dot_zshenv.tmpl dot_zshrc.tmpl
+    dot_homebrew dot_ssh dot_tmux.conf dot_xbindkeysrc dot_xinitrc dot_zprofile.tmpl dot_zshenv.tmpl dot_zshrc.tmpl
     private_Library private_dot_local
 """.split())
 
@@ -117,7 +118,7 @@ def test_a_placeholder_passes_by_what_it_is(tmp_path):
 
 TOP = set("""
     .chezmoiroot .claude .codespellrc .githooks .gitignore .us-spelling-lint
-    .verify-task-io.toml AGENTS.md Brewfile CHANGELOG.md CLAUDE.md README.md docs loops
+    .verify-task-io.toml AGENTS.md CHANGELOG.md CLAUDE.md README.md docs loops
     mise.toml nx.json overlay-skeleton package-lock.json package.json setup tests tools
 """.split()) | {SOURCE_DIR}
 # The tracked links in .claude/skills/ reach their pages through these. Each is excused while it is a link.
@@ -320,6 +321,29 @@ def test_each_script_says_when_it_runs():
     """A script with neither word runs among the files by its path, and this folder sorts first."""
     names = [p.name for p in (ROOT / source_path("run_x")).parent.iterdir() if p.name.startswith("run_")]
     assert names and all(re.search(r"_(?:before|after)_", n) for n in names), names
+
+
+# --- the Brewfile ------------------------------------------------------------------------------
+
+BREWFILE = source_path("dot_homebrew/Brewfile")
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_the_brewfile_lands_on_macos_only_and_as_it_is_in_the_checkout(tmp_path, tree, system):
+    """`brew bundle --global` reads ~/.homebrew/Brewfile. Elsewhere not even the folder lands."""
+    listing = chezmoi(tmp_path, tree, {}, "managed", system=system)
+    assert listing.returncode == 0, listing.stderr
+    assert ".gitconfig" in listing.stdout.split("\n"), "nothing was listed, so nothing was judged"
+    landed = [line for line in listing.stdout.split("\n") if "brew" in line.lower() and not line.startswith(".claude/")
+              and not line.startswith(SCRIPTS_DIR)]
+    assert landed == ([".homebrew", ".homebrew/Brewfile"] if system == "darwin" else [])
+    if system == "darwin":
+        out = tmp_path / "out"
+        done = chezmoi(tmp_path, tree, {}, "cat", "--output", str(out), str(tmp_path / "home/.homebrew/Brewfile"),
+                       system=system)
+        assert done.returncode == 0, done.stderr
+        assert out.read_bytes() == (ROOT / BREWFILE).read_bytes()
 
 
 # --- the apply hooks -----------------------------------------------------------------------------
