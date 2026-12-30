@@ -521,7 +521,8 @@ for n in 100000 200000; do
 done
 
 # Every refusal above is short, so deny is also run alone, with a text that no argument could hold.
-{ sed -n '/^deny() {$/,/^}$/p' "$HOOK"; echo 'deny "$(head -c 200000 /dev/zero | tr "\0" x)"'; } > "$T/deny.sh"
+# printf, not echo: sh on macOS expands a backslash in echo's text.
+{ sed -n '/^deny() {$/,/^}$/p' "$HOOK"; printf '%s\n' 'deny "$(head -c 200000 /dev/zero | tr "\0" x)"'; } > "$T/deny.sh"
 out=$(bash "$T/deny.sh" 2>"$T/err"); expect "deny refuses with a text of 200000 characters" deny "$out" $?
 n=$(printf '%s' "$out" | jq '.hookSpecificOutput.permissionDecisionReason | length')
 [ "$n" = 200000 ] && ok "and gives the whole text" || no "and gives ${n:-none} characters of it"
