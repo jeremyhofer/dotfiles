@@ -36,6 +36,12 @@ OMZ = os.environ.get("ZSHRC_SUITE_OMZ_FILE") or os.path.expanduser("~/.oh-my-zsh
 GIT_ZSH = os.path.join(os.path.dirname(OMZ), "lib", "git.zsh")
 TOOLS = ("repo-read", "hook-doctor", "leak-guard", "run-repo-gates", "hook-launcher", "fleet-decl")
 CLEAN, DIRTY, UNREAD = "git:(main)", "git:(main) ✗", "git:(main) ?"
+# No automatic maintenance or gc: git starts them in the background after some commands, and their
+# lock files then come and go while a case copies a git folder.
+# In the environment, so that it holds where a case drops the global config too.
+NO_MAINTENANCE = {"GIT_CONFIG_COUNT": "2",
+                  "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+                  "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
 # The stand-in for the secret scan: like the real one it reads the staged diff, with git in the checkout.
 # A function, since git appends the hook's own arguments to the command.
 SCAN = ("scan() { if git diff --cached | grep -q ghp_; then echo 'git-secret-scan: refused' >&2; exit 1; fi; }; scan")
@@ -71,7 +77,8 @@ class Fixture(unittest.TestCase):
         self.env = {"PATH": self.bin + os.pathsep + path, "HOME": self.home, "TMPDIR": self.tmp,
                     "XDG_STATE_HOME": os.path.join(self.home, ".local", "state"), "LC_ALL": "C.UTF-8",
                     "GIT_CONFIG_NOSYSTEM": "1", "FLEET_RECORD": os.path.join(self.top, "mani.yaml"),
-                    "FLEET_DEVEL_ROOT": self.top, "HOOK_DOCTOR_MANIFEST": os.path.join(self.top, "mani.yaml")}
+                    "FLEET_DEVEL_ROOT": self.top, "HOOK_DOCTOR_MANIFEST": os.path.join(self.top, "mani.yaml"),
+                    **NO_MAINTENANCE}
 
     def shipped(self, pattern):
         """(key, value) of each entry of the base's own gitconfig whose key matches PATTERN."""

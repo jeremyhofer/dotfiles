@@ -231,8 +231,12 @@ class Fixture(unittest.TestCase):
         self.wrapper = os.path.join(self.top, "wrapper.py")
         self.write(self.wrapper, WRAPPER)
         self.globalconfig = os.path.join(self.top, "gitconfig")
+        # No automatic maintenance or gc: git starts them in the background after some commands, and their
+        # lock files then come and go while a case copies a git folder. In the global file, so that a case that
+        # tests them can plant its own setting over these.
         self.write(self.globalconfig, "[user]\n\tname = t\n\temail = t@t.invalid\n[commit]\n\tgpgsign = false\n"
-                   "[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n")
+                   "[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n"
+                   "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
         self.env = {"PATH": os.path.join(self.top, "path") + os.pathsep + os.environ["PATH"], "HOME": self.home,
                     "TMPDIR": os.path.join(self.top, "tmp"), "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
                     "GIT_CONFIG_GLOBAL": self.globalconfig}
@@ -545,6 +549,7 @@ class Planted(Fixture):
                 made += 1
                 if made == 3:
                     break
+        self.plant("maintenance.auto", "true")     # over the fixture's: the control's fetch must start it
         self.plant("gc.auto", "1")
         self.plant("maintenance.strategy", "gc")
         self.plant("gc.autoDetach", "false")
