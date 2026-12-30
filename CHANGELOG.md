@@ -1139,7 +1139,8 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    echo "== 16 commands of the layer that apply it"; [ -z "$o" ] || grep -rnIE --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules 'chezmoi-overlay([[:space:]]+[^|;&[:space:]]+)*[[:space:]]+apply' "$o"
    echo "== 17 login places that are here, names only"
    grep -v '^#' "$b/setup/login-places" | while IFS="$(printf '\t')" read -r p n; do [ -n "$p" ] && [ -e "$HOME${p#"~"}" ] && echo "$p ($n)"; done
-   echo "== 18 files in the base's checkout that would land by mistake"; git -C "$b" -c core.quotePath=false ls-files --others -- home | grep -v __pycache__/
+   echo "== 18 files and empty folders in the base's checkout that would land by mistake"; git -C "$b" -c core.quotePath=false ls-files --others -- home | grep -v __pycache__/
+   ( cd "$b" && find home -type d -empty -not -path '*/__pycache__*' 2>/dev/null | sed 's|$|/|' )
    echo "== 19 lists of Homebrew's own places"; for f in .homebrew/Brewfile .Brewfile; do [ -e "$HOME/$f" ] && echo "~/$f"; done
    echo "== 20 places of the layer that may name an old place of the base"; [ -z "$o" ] || grep -rnIE --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules 'Brewfile|bootstrap-mac|share/chezmoi/' "$o"
    echo "== 21 scripts that the layer's record names"; [ -z "$o" ] || chezmoi-overlay state get-bucket --bucket=scriptState | grep -c runAt
@@ -1151,7 +1152,7 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    - Under 8, a line names a worktree or clone that holds chezmoi data. The apply is refused until it has moved.
    - Under 9, Python must be 3.11 or newer for the `pre-commit` rebuild. The new Brewfile brings `uv` and Vale.
    - Headings 10 to 21 ask what the newer entries need, and each command there only reads. `--version` prints a version. `grep` and `find` read the layer's source, two deployed files and the pulled list of login places. `ls` and `[ -e ]` ask only whether a path is there. `git ls-files` lists names. From 11 to 20, nothing under a heading means that none was found.
-   - Under 18, each line is a file that Git ignores or doesn't track. chezmoi would deploy it to the home folder. Part 2, step 1 moves it out.
+   - Under 18, each line is a file that Git ignores or doesn't track, or an empty folder. A folder has a `/` at its end. chezmoi would deploy it to the home folder. Part 2, step 1 moves it out.
    - Under 19, the base's apply replaces `~/.homebrew/Brewfile` on a Mac. If only `~/.Brewfile` is there, `brew bundle --global` reads the base's file from then on.
    - Under 21, a number above 0 means that the base's apply takes the layer for installed. If it is 0, the base's apply applies the layer too, once. Read `chezmoi-overlay diff` first, and apply the base only if the user wants those changes as well.
    - On a Mac without Apple's command line tools, `/usr/bin/python3` opens an install window. So the block doesn't start it there, and says so. `xcode-select --install` installs them, and the user decides that.
@@ -1194,13 +1195,15 @@ Where there is no private layer, do step 1 and go to part 3.
 
    - If the folder exists already and "saved" was printed for it, go on. The first copy is the good one, so don't save again.
    - If the folder exists and "saved" never printed, give the folder another name and run the block again.
-   - **Only where heading 18 names a file:** the user moves it out of the base's checkout, with this block. Nothing is deleted. Right: the last line is "no stray file is left".
+   - **Only where heading 18 names a file or a folder:** the user moves it out of the base's checkout, with this block. No file is deleted. Right: the last line is "no stray file is left".
 
      ```sh
      ( cd ~/.local/share/chezmoi && s=~/dotfiles-before/stray &&
        stray() { git -c core.quotePath=false ls-files --others -- home | grep -v __pycache__/; }
+       bare() { find home -depth -type d -empty -not -path '*/__pycache__*' "$@"; }
        stray | while IFS= read -r f; do mkdir -p "$s/$(dirname "$f")" && mv "$f" "$s/$f"; done
-       [ -z "$(stray)" ] && echo "no stray file is left" )
+       bare -exec mkdir -p "$s/{}" \; -exec rmdir {} \;
+       [ -z "$(stray; bare)" ] && echo "no stray file is left" )
      ```
    - **Only where heading 19 names `~/.homebrew/Brewfile`:** its copy is in `files.tar` now. Move its lines to `dot_dotlocal/Brewfile.role` of the private layer, in step 2.
 2. Make a branch in the private layer's checkout, `~/.local/share/chezmoi-overlay`. Make only the changes that part 1's output calls for:

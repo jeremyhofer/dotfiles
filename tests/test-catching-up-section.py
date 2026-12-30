@@ -175,6 +175,8 @@ def test_the_first_look_names_what_the_newer_entries_ask_about(home):
     home.put("A b/x", "HIDDEN")
     for name in ("new", "old.log", "__pycache__/x.pyc", "a b"):
         home.put(".local/share/chezmoi/home/" + name, "HIDDEN")
+    for name in ("home/bare/in", "home/__pycache__/bare", "docs/bare"):
+        (base / name).mkdir(parents=True)
     home.put(".local/share/chezmoi/other.log", "HIDDEN")
     home.put(".homebrew/Brewfile", "HIDDEN")
     home.put(".Brewfile", "HIDDEN")
@@ -195,8 +197,8 @@ def test_the_first_look_names_what_the_newer_entries_ask_about(home):
     for n, what in ((11, "/home/.chezmoiexternal.toml"), (12, "exec hook-launcher"), (13, "fleet-decl canonicals"),
                     (14, 'exec "$py" "$tool"'), (15, "/.config/dotfiles/alert"), (16, "chezmoi-overlay --no-pager apply")):
         need(what in under(out, n), "look: heading %d misses its find" % n)
-    need(sorted(under(out, 18).split("\n")[:-1]) == ["home/a b", "home/new", "home/old.log"],
-         "look: the wrong files that would land by mistake")
+    need(sorted(under(out, 18).split("\n")[:-1]) == ["home/a b", "home/bare/in/", "home/new", "home/old.log"],
+         "look: the wrong files and folders that would land by mistake")
     need(under(out, 19).split("\n")[:2] == ["~/.homebrew/Brewfile", "~/.Brewfile"], "look: Homebrew's own lists are missing")
     need(re.findall(r"layer src/([^:]*):", under(out, 20)) == ["bin/brews"], "look: the wrong old places")
     need(under(out, 21).split("\n")[0] == "2", "look: the layer's record was not counted")
@@ -259,20 +261,25 @@ def test_the_doctor_before_the_apply_says_its_exit_status(home):
     need("exit 1" in out, "doctor: a layer that lacks a file did not show its exit status")
 
 
-def test_a_stray_file_of_the_checkout_is_moved_out_and_no_other(home):
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+def test_a_stray_file_or_empty_folder_of_the_checkout_is_moved_out_and_no_other(home, shell):
     base = home.root / ".local/share/chezmoi"
     subprocess.run(["git", "init", "-q", str(base)], check=True)
     for name in ("home/dot_x", "home/a b/n\u00e9w.log", "home/__pycache__/x.pyc", "other.log"):
         home.put(".local/share/chezmoi/" + name, name)
     home.put(".local/share/chezmoi/.gitignore", "*.log\n")
     subprocess.run(["git", "-C", str(base), "add", "home/dot_x"], check=True)
+    for name in ("home/b c/d/e", "docs/bare"):
+        (base / name).mkdir(parents=True)
     text = block("dotfiles-before/stray")
     for _ in range(2):
-        code, out = home.run(text)
+        code, out = home.run(text, shell)
         need(code == 0 and out.rstrip().endswith("no stray file is left"), "stray: it did not print its last line")
     need(home.read("dotfiles-before/stray/home/a b/n\u00e9w.log"), "stray: the file was not kept")
-    for name, there in (("home/a b/n\u00e9w.log", False), ("home/dot_x", True), ("other.log", True)):
+    for name, there in (("home/a b/n\u00e9w.log", False), ("home/a b", False), ("home/b c", False),
+                        ("home/dot_x", True), ("home/__pycache__/x.pyc", True), ("docs/bare", True), ("other.log", True)):
         need((base / name).exists() == there, "stray: wrong place for " + name)
+    need((home.root / "dotfiles-before/stray/home/b c/d/e").is_dir(), "stray: the empty folder was not kept")
 
 
 def test_a_command_of_the_users_own_takes_the_check_from_the_checkouts_top():
