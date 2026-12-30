@@ -53,6 +53,10 @@ def wait_for(what, timeout=10):
 class Server:
     """A private tmux with one client, whose only pane shows TEXT on its first line."""
 
+    reader_seconds = 10     # for the reader to end, once the client is gone
+
+    reader_seconds = 10     # for the reader to end, once the client is gone
+
     def __init__(self, wl_copy=True):
         self.dir = Path(tempfile.mkdtemp(prefix="tc-"))
         self.got = self.dir / "got"
@@ -79,7 +83,8 @@ class Server:
                                        stdout=slave, stderr=slave, start_new_session=True)
         os.close(slave)
         self.master = master
-        threading.Thread(target=self.drain, daemon=True).start()
+        self.reader = threading.Thread(target=self.drain, daemon=True)
+        self.reader.start()
         assert wait_for(lambda: self.tmux("list-clients")), "no client attached"
         assert wait_for(lambda: TEXT in self.tmux("capture-pane", "-p")), "the pane shows no text"
 
@@ -113,7 +118,11 @@ class Server:
         if self.client:
             self.client.kill()
             self.client.wait()
-            os.close(self.master)
+            # The reader ends first: after a close, the next file this process opens can get the same
+            # number, and the reader would read it. Where it does not end, the descriptor stays open.
+            self.reader.join(self.reader_seconds)
+            if not self.reader.is_alive():
+                os.close(self.master)
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
@@ -162,6 +171,82 @@ def test_without_wl_copy_tmux_is_as_before():
         assert wait_for(lambda: s.tmux("list-buffers")) and s.tmux("show-buffer") == "kept"
     finally:
         s.close()
+
+
+def reader_held_between_two_reads(monkeypatch):
+    """A Server whose reader, once `hold` is set, waits after its next read until `release` is set.
+    Returns the server, the reader and `release`."""
+    hold, held_now, release, readers = threading.Event(), threading.Event(), threading.Event(), []
+    real_read, main = os.read, threading.current_thread()
+
+    def read(fd, size):
+        data = real_read(fd, size)
+        thread = threading.current_thread()
+        if thread is not main and hold.is_set() and not release.is_set():
+            readers.append(thread)
+            held_now.set()
+            release.wait(30)
+        return data
+
+    monkeypatch.setattr(os, "read", read)
+    s = Server(wl_copy=False)
+    hold.set()
+    os.write(s.master, b"x")            # the pane echoes it, so the reader's read returns
+    assert held_now.wait(10), "the reader did not read again"
+    return s, readers[0], release
+
+
+def the_next_output(folder, number):
+    """A file open for reading at NUMBER, as the next program's output would be, where that number is
+    free. Returns every descriptor opened on the way; the last one is the file that matters."""
+    path = folder / "next"
+    path.write_bytes(b"listing\n")
+    opened = [os.open(path, os.O_RDONLY)]
+    while opened[-1] < number:
+        opened.append(os.open(path, os.O_RDONLY))
+    return opened
+
+
+def is_open(fd):
+    try:
+        os.fstat(fd)
+    except OSError:
+        return False
+    return True
+
+
+@needs_tmux
+def test_close_ends_the_reader_before_it_closes_the_terminal(monkeypatch, tmp_path):
+    s, reader, release = reader_held_between_two_reads(monkeypatch)
+    later = threading.Timer(0.5, release.set)
+    later.start()
+    s.close()
+    opened = the_next_output(tmp_path, s.master)
+    later.join()
+    reader.join(10)
+    read_away = os.lseek(opened[-1], 0, os.SEEK_CUR)
+    for fd in opened:
+        os.close(fd)
+    assert not reader.is_alive()
+    assert read_away == 0, "the reader of a closed server read %d bytes of the next output" % read_away
+
+
+@needs_tmux
+def test_close_leaves_the_terminal_open_under_a_reader_that_does_not_end(monkeypatch, tmp_path):
+    s, reader, release = reader_held_between_two_reads(monkeypatch)
+    s.reader_seconds = 0.2
+    s.close()
+    still_open = is_open(s.master)
+    opened = the_next_output(tmp_path, s.master)
+    release.set()
+    reader.join(10)
+    read_away = os.lseek(opened[-1], 0, os.SEEK_CUR)
+    for fd in opened:
+        os.close(fd)
+    assert not reader.is_alive()
+    assert read_away == 0, "the reader of a closed server read %d bytes of the next output" % read_away
+    assert still_open, "close() closed the terminal under a reader"
+    os.close(s.master)
 
 
 def held(folder):

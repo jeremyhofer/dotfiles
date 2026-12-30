@@ -171,7 +171,6 @@ class Planted(Case):
         self.git(repo, "config", "pager.update-ref", self.program("pager", "exec cat"))
         self.dirty(repo)
         main, terminal = pty.openpty()
-        self.addCleanup(os.close, main)
 
         def drain():
             try:
@@ -180,7 +179,15 @@ class Planted(Case):
             except OSError:
                 pass
 
-        threading.Thread(target=drain, daemon=True).start()
+        def end():
+            # The reader ends before the close, or it could read the next file opened under this number.
+            reader.join(10)
+            if not reader.is_alive():
+                os.close(main)
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        self.addCleanup(end)
         try:
             result = self.snapshot(repo, stdout=terminal)
         finally:
