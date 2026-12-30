@@ -23,6 +23,10 @@ shallow clone at the source's normal place in the scratch home; once with no pri
 with a layer made from overlay-skeleton/ by setup/scaffold-overlay and completed as its README says.
 `--overlay <address>` names a real layer instead.
 
+THE REHEARSAL applies the last commit with the files at the checkout's top, then the move into home/, then
+the commit that takes it back, with a layer that moves and goes back too. The home folder and the lists of
+managed files are compared after each. `--commits` gives it the three commits of a real layer.
+
 NO NETWORK. chezmoi takes an external from its cache where the file there has the pin's checksum, so small
 archives of the test's own are planted there, and the scratch clone's pins get their sums (own_pins). Its
 template is the real one, and checks them. The clone's setup/external-pins, which asks GitHub on every apply,
@@ -214,6 +218,9 @@ PERSONS_RUN = """A person's run, from the checkout's root, in a terminal outside
 --overlay <folder or https address> adds: that private layer is applied in place of the skeleton's.
   With it the layer's own scripts run, with your account's rights. ssh, curl, gh, brew and security
   are stand-ins that record the call and fail; a program run by its full path is not stopped.
+--commits <before> <moved> <back> adds, with --overlay: the rehearsal of the layer's move into home/ and of
+  its way back, by the layer's own three commits. Each has to be on a branch of the address, and a
+  descendant of the one before it.
 Outside the scratch folder, which is removed: uv writes its cache (`uv cache dir`), and may download
 pytest and a Python into it and its Python folder; pytest keeps temporary folders in pytest-of-<user>
 under the system's temporary folder. Nothing is written in the checkout."""
@@ -234,7 +241,11 @@ def parse_options(argv):
                              "https address with no user part")
     parser.add_argument("--download", action="store_true",
                         help="fetch the real archives, about 5 MB, in place of the test's own small ones")
+    parser.add_argument("--commits", nargs=3, metavar=("<before>", "<moved>", "<back>"),
+                        help="with --overlay: its three commits for the rehearsal of the move into home/ and the way back")
     options, rest = parser.parse_known_args(argv)
+    if options.commits and not options.overlay:
+        parser.error("--commits needs --overlay")
     if options.by_hand and "CLAUDECODE" in os.environ:
         parser.error("--by-hand is for a person: a session doesn't use --by-hand")
     if options.by_hand and not sys.stdin.isatty():
@@ -462,22 +473,31 @@ class Scratch:
         return done.stdout
 
 
-def clone_base(scratch, root=ROOT):
-    """ROOT's working tree, which is what the runner judged, committed in a shallow clone at the
-    source's normal place. ROOT is only read."""
-    source = scratch.home / ".local" / "share" / "chezmoi"
-    source.parent.mkdir(parents=True, exist_ok=True)
-    scratch.must("git", "clone", "-q", "--depth", "1", "--no-tags", Path(root).as_uri(), str(source))
-    listed = scratch.must("git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+def empty_checkout(source):
     for path in source.iterdir():
         if path.name != ".git":
             small_env.remove_tree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+
+
+def copy_working_tree(scratch, root, source):
+    """Put ROOT's working tree in the checkout SOURCE, in place of its files."""
+    listed = scratch.must("git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    empty_checkout(source)
     for name in filter(None, listed.split("\0")):
         origin = Path(root) / name
         # A deleted file, a nested checkout (listed as a folder) or a device is not copied.
         if origin.is_symlink() or origin.is_file():
             (source / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(origin, source / name, follow_symlinks=False)
+
+
+def clone_base(scratch, root=ROOT):
+    """ROOT's working tree, which is what the runner judged, committed in a shallow clone at the
+    source's normal place. ROOT is only read."""
+    source = scratch.home / ".local" / "share" / "chezmoi"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    scratch.must("git", "clone", "-q", "--depth", "1", "--no-tags", Path(root).as_uri(), str(source))
+    copy_working_tree(scratch, root, source)
     scratch.must("git", "-C", str(source), "add", "-A", "-f")
     scratch.must("git", "-C", str(source), "-c", "user.name=Scratch", "-c", "user.email=scratch@example.invalid",
                  "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty",
@@ -883,7 +903,7 @@ def left_out(options):
     return "the real apply is left out: " + reason if reason else None
 
 
-def applied(options, layered, spoil=None):
+def applied(options, layered, spoil=None, make=None):
     # The guard first: nothing below it runs where it refuses.
     reason = left_out(options)
     if reason:
@@ -898,7 +918,8 @@ def applied(options, layered, spoil=None):
         pytest.fail("chezmoi is not installed, so --by-hand has nothing to run", pytrace=False)
     with contextlib.closing(NoNetwork()) as network, scratch_root() as root:
         watched = not (options.download or options.overlay)
-        yield Applied(root, chezmoi, options, layered, spoil, network if watched else None)
+        network = network if watched else None
+        yield make(root, chezmoi, network) if make else Applied(root, chezmoi, options, layered, spoil, network)
 
 
 @pytest.fixture(scope="module")
@@ -1901,6 +1922,277 @@ def test_a_merge_that_does_not_land_fails_the_first_install(options):
         done = run.steps["init"]
         assert done.returncode != 0, "the install exited 0"
         assert "NOT MERGED" in done.stderr, redact(done.stderr, None)[-3000:]
+
+
+# --- the move into home/, and the way back ----------------------------------------------------------------
+
+# The last commit with the files at the checkout's top. The rehearsal leaves this suite when the move has
+# been applied on every machine.
+BEFORE_THE_MOVE = "1402edf5"
+CHECKOUTS = (".local/share/chezmoi/", ".local/share/chezmoi-overlay/")
+COMMITTER = ("-c", "user.name=Scratch", "-c", "user.email=scratch@example.invalid", "-c", "commit.gpgsign=false",
+             "-c", "core.hooksPath=/dev/null")
+# How a layer moves, and how it goes back: the steps that a person follows, run in the layer's checkout.
+MOVE_A_LAYER = r"""set -e
+grep -E '^[^#]*/.' .gitignore | sed -E 's|^(!?)/?|\1home/|' > "$TMPDIR/ignore-lines" || true
+cat "$TMPDIR/ignore-lines" >> .gitignore && git add .gitignore
+git commit -q --allow-empty -m "chore: ignore the same files below home/"
+git switch -q -c layout-home
+git ls-tree --name-only HEAD | grep -vxE '\.git.*|\.claude|\.codespellrc|\.us-spelling-lint|README\.md|AGENTS\.md|CLAUDE\.md|docs|tests|PRIVATE-REASONS|CHECKS-LEFT-OUT|LEAK-EXAMPLES' > "$TMPDIR/to-move"
+mkdir home
+while IFS= read -r n; do git mv "$n" home/ || exit 1; done < "$TMPDIR/to-move"
+ls home/.chezmoiignore > /dev/null && echo home > .chezmoiroot && git add .chezmoiroot
+git commit -q -m "refactor: move all that chezmoi reads into home/"
+git switch -q main && git merge -q --no-ff -m "Merge branch 'layout-home'" layout-home
+"""
+TAKE_A_LAYER_BACK = r"""set -e
+git revert --no-edit -m 1 "$(git log -1 --merges --grep=layout-home --format=%H)" > /dev/null
+echo home >> .chezmoiignore && git add .chezmoiignore
+git commit -q -m "chore: skip the folder home"
+"""
+
+
+def photo(home):
+    """{path: rights and content} of each file, link and folder of HOME. Of the two checkouts only the Git
+    hooks count: the rest of them is what moves."""
+    found = {}
+    for folder, dirs, files in os.walk(home):
+        for name in dirs + files:
+            path = Path(folder) / name
+            rel = path.relative_to(home).as_posix()
+            if rel in LEFT_OUT or rel.startswith(CHECKOUTS) and "/.git/hooks/" not in rel:
+                continue
+            what = "folder" if path.is_dir() and not path.is_symlink() else fingerprint(path)
+            found[rel] = "{:o} {}".format(path.lstat().st_mode & 0o7777, what)
+    return found
+
+
+def meant_changes():
+    """What the move changes in the home folder of Linux: the list of the comparison."""
+    spec = importlib.util.spec_from_file_location("layout_compare", ROOT / "tests" / "test-layout-compare.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return {name for name, entry in module.ALLOWED.items() if "linux" in entry[0] and not name.endswith(".sh")}
+
+
+class Rehearsal(Applied):
+    """A scratch home with the base and a layer as they were before the move, and the commits of the move
+    and of the way back for both. `base` and `layer` are (before, moved, back)."""
+
+    def __init__(self, root, chezmoi, options, network):
+        self.chezmoi, self.options, self.layered = chezmoi, options, True
+        self.address, self.steps, self.ran = options.overlay, {}, {}
+        self.scratch = scratch = Scratch(root)
+        scratch.network = network
+        self.home = home = scratch.home
+        self.archives = {} if options.download else planted_archives()
+        self.source, self.kept = home / ".local/share/chezmoi", root / "kept"
+        self.origin = scratch.root / "layer"
+        self.kept.mkdir()
+        self.base = self.make_base()
+        self.layer = self.make_the_layer()
+        plant(self.archives, home / ".cache" / "chezmoi")
+        self.step("init", "init", "--apply", "--no-tty", "--promptString", "Domain (personal|work)=personal",
+                  "--promptString", "Overlay repo git URL=" + str(self.origin), "--promptString", "Display DPI=120")
+        assert not self.failures("init"), self.failures("init")
+        self.start = self.look()
+
+    def git(self, where, *args):
+        return self.scratch.must("git", "-C", str(where), *COMMITTER, *args, address=self.address).strip()
+
+    def commit(self, where, message):
+        self.git(where, "add", "-A", "-f")
+        self.git(where, "commit", "-q", "-m", message)
+        return self.git(where, "rev-parse", "HEAD")
+
+    def make_base(self):
+        source, scratch = self.source, self.scratch
+        source.mkdir(parents=True)
+        self.git(source, "init", "-q", "-b", "main")
+        packed = str(scratch.root / "before.tar")
+        scratch.must("git", "-C", str(ROOT), "archive", "-o", packed, BEFORE_THE_MOVE)
+        scratch.must("tar", "-x", "-f", packed, "-C", str(source))
+        self.own(source / Path(source_path(".chezmoidata.yaml")).name)
+        before = self.commit(source, "before the move")
+        copy_working_tree(scratch, ROOT, source)
+        self.own(source / source_path(".chezmoidata.yaml"))
+        moved = self.commit(source, "the move")
+        back = self.take_back(before)
+        self.git(source, "reset", "-q", "--hard", before)
+        return before, moved, back
+
+    def own(self, pins):
+        """The test's own archives and its stand-in, in the tree that is checked out."""
+        pins.write_text(own_pins(pins.read_text(), self.archives))
+        if not self.options.download:
+            stand_in_for_the_pins_check(self.source, self.scratch.standins)
+
+    def take_back(self, before, line="home\n", without=None):
+        """The commit that takes the base's move back, on top of it."""
+        source = self.source
+        self.git(source, "restore", "--source=" + before, "--staged", "--worktree", "--", ".")
+        with open(source / Path(source_path(".chezmoiignore")).name, "a") as file:    # at the top again
+            file.write(line)
+        if without:
+            (source / Path(without).name).unlink()
+        return self.commit(source, "the way back")
+
+    def make_the_layer(self):
+        """The layer's repository, whose main stands before the move, and its three commits."""
+        origin = self.origin
+        if self.options.commits:
+            done = self.scratch.run("git", "clone", "-q", "--no-hardlinks", self.address, str(origin))
+            if done.returncode:
+                raise AssertionError("the layer did not clone:\n" + redact(done.stderr, self.address)[-2000:])
+            commits = tuple(self.git(origin, "rev-parse", "--verify", name + "^{commit}") for name in self.options.commits)
+            self.git(origin, "checkout", "-q", "-B", "main", commits[0])
+            answer_layer(self.scratch, str(origin))
+            return commits
+        make_layer(self.scratch, self.source)
+        commits = [self.git(origin, "rev-parse", "HEAD")]
+        for steps in (MOVE_A_LAYER, TAKE_A_LAYER_BACK):
+            names = {"GIT_{}_{}".format(who, what): value for who in ("AUTHOR", "COMMITTER")
+                     for what, value in (("NAME", "Scratch"), ("EMAIL", "scratch@example.invalid"))}
+            self.scratch.must("sh", "-c", 'cd "$1" && eval "$2"', "sh", str(origin), steps, extra=names)
+            commits.append(self.git(origin, "rev-parse", "HEAD"))
+        self.git(origin, "reset", "-q", "--hard", commits[0])
+        return tuple(commits)
+
+    def go(self, base=None, layer=None):
+        """Bring the checkouts forward, as a land does. Git leaves what it ignores where it lies."""
+        if base:
+            self.git(self.source, "merge", "-q", "--ff-only", base)
+        if layer:
+            checkout = self.home / CHECKOUTS[1]
+            self.git(checkout, "fetch", "-q", str(self.origin), layer)
+            self.git(checkout, "merge", "-q", "--ff-only", layer)
+
+    def apply(self, stage, base=True, layer=True):
+        """Apply, note each script that ran, and give back what the home folder then holds."""
+        for name, wanted, flags in (("base", base, ()), ("layer", layer, self.layer_flags())):
+            if not wanted:
+                continue
+            label = "{}, the {}".format(stage, name)
+            self.step("status: " + label, *flags, "status", "--no-tty", "--include=scripts")
+            self.step(label, *flags, "apply", "--no-tty")
+            failed = self.failures("status: " + label, label)
+            assert not failed, failed
+            self.ran[label] = [Path(line[3:]).name for line in self.steps["status: " + label].stdout.splitlines()]
+        assert_only_known_calls(self.scratch.standins, self.address)
+        return self.look()
+
+    def look(self):
+        """The home folder, and what each layer manages: an apply leaves a file that its source lost."""
+        found = photo(self.home)
+        for name, flags in (("base", ()), ("layer", self.layer_flags())):
+            label = "managed by the " + name
+            self.step(label, *flags, "managed", "--exclude=scripts")
+            assert not self.failures(label), self.failures(label)
+            found |= {"{}: {}".format(label, rel): "managed" for rel in self.steps[label].stdout.splitlines()}
+        return found
+
+    def keep(self, name):
+        shutil.copytree(self.home, self.kept / name, symlinks=True)
+
+    def return_to(self, name):
+        small_env.remove_tree(self.home)
+        shutil.copytree(self.kept / name, self.home, symlinks=True)
+
+    def leave_bytecode(self):
+        """What a hand-run test leaves in both checkouts, which no Git step takes away."""
+        for checkout in CHECKOUTS:
+            for folder in (source_path(), source_path("private_dot_local/bin")):
+                made = self.home / checkout / folder / "__pycache__"
+                made.mkdir(parents=True, exist_ok=True)
+                (made / "x.pyc").write_text("x")
+
+
+@pytest.fixture(scope="module")
+def rehearsal(options):
+    if options.overlay and not options.commits:
+        pytest.skip("--overlay without --commits: the rehearsal needs the layer's three commits")
+    yield from applied(options, layered=True, make=lambda root, chezmoi, network: Rehearsal(root, chezmoi, options, network))
+
+
+@pytest.fixture(scope="module")
+def moved(rehearsal):
+    """Stages 2 and 3: the base moves under a layer in the old form, then the layer moves."""
+    run = rehearsal
+    run.keep("start")
+    run.go(base=run.base[1])
+    run.under_the_old_layer = run.apply("2 the base moved")
+    run.go(layer=run.layer[1])
+    run.both_moved = run.apply("3 the layer moved")
+    run.leave_bytecode()
+    run.keep("moved")
+    return run
+
+
+def shown(before, after, address=None):
+    names = differences(before, after)
+    if address:
+        return "{} paths differ".format(len(names)) if names else ""
+    return "\n".join("{}: {} -> {}".format(n, before.get(n, "not there"), after.get(n, "not there")) for n in names)
+
+
+def test_the_move_of_the_base_changes_only_what_is_meant(moved):
+    changed = differences(moved.start, moved.under_the_old_layer)
+    assert changed, "the base's move changed nothing, so it was not applied"
+    strange = {name: 0 for name in changed if name not in meant_changes()}
+    assert not strange, shown({n: moved.start.get(n) for n in strange}, {n: moved.under_the_old_layer.get(n) for n in strange},
+                              moved.address)
+
+
+def test_the_move_of_a_layer_changes_nothing(moved):
+    assert (moved.home / CHECKOUTS[1] / ".chezmoiroot").exists()
+    said = shown(moved.under_the_old_layer, moved.both_moved, moved.address)
+    assert not said, said
+
+
+def test_the_way_back_gives_the_start_again(moved, capsys):
+    run = moved
+    run.return_to("moved")
+    run.go(run.base[2], run.layer[2])
+    end = run.apply("4 the way back")
+    assert not (run.source / ".chezmoiroot").exists() and (run.source / "home/__pycache__/x.pyc").exists()
+    assert not (run.home / "home").exists(), "the apply made a folder ~/home"
+    said = shown(run.start, end, run.address)
+    assert not said, said
+    # Each script that runs once for each text has a record of its old name, so none of them runs again.
+    assert run.ran["4 the way back, the base"] == run.ran["3 the layer moved, the base"]
+    with capsys.disabled():
+        for label, scripts in run.ran.items():
+            print("\nscripts at {}: {}".format(label, len(scripts) if run.address else " ".join(scripts) or "none"), end="")
+        print()
+
+
+def test_the_way_back_from_between_the_base_and_the_layer(moved):
+    run = moved
+    run.return_to("start")
+    run.go(run.base[1], run.layer[1])
+    run.apply("5 the base alone", layer=False)
+    run.leave_bytecode()
+    run.go(run.base[2], run.layer[2])
+    said = shown(run.start, run.apply("5 back from there"), run.address)
+    assert not said, said
+
+
+@pytest.mark.parametrize("fault, named", [
+    ({"line": ""}, "home: not there -> 755 folder"),
+    ({"without": source_path("dot_xinitrc")}, "managed by the base: .xinitrc: managed -> not there"),
+], ids=["without the line home", "without one file"])
+def test_a_fault_in_the_way_back_is_seen(moved, fault, named):
+    run = moved
+    run.return_to("moved")
+    run.go(base=run.take_back(run.base[0], **fault), layer=run.layer[2])
+    assert named in shown(run.start, run.apply("a fault, " + named))
+
+
+def test_the_commits_of_a_layer_need_its_address(capsys, tmp_path):
+    with pytest.raises(SystemExit):
+        parse_options(["--commits", "a", "b", "c"])
+    assert "--commits needs --overlay" in capsys.readouterr().err
+    assert parse_options(["--overlay", str(tmp_path), "--commits", "a", "b", "c"])[0].commits == ["a", "b", "c"]
 
 
 class Given:

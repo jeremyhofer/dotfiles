@@ -462,7 +462,7 @@ tree test-chezmoiremove.py          **
 # It applies a clone of the whole checkout, so every path can change its verdict; the lines name what it
 # reads by its own path.
 test-scratch-apply.py               home/.chezmoiexternal.toml.tmpl home/.chezmoidata.yaml setup/external-pins home/.chezmoiscripts/run_onchange_after_verify-skill-externals.sh.tmpl
-test-scratch-apply.py               overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies home/private_dot_local/bin/executable_fleet-decl
+test-scratch-apply.py               tests/test-layout-compare.py overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies home/private_dot_local/bin/executable_fleet-decl
 tree test-scratch-apply.py          **
 test-start-file.py                  home/.chezmoitemplates/claude-start-file.md home/dot_claude/CLAUDE.md.tmpl home/.chezmoi.toml.tmpl home/.chezmoidata.yaml home/.chezmoidata/* home/.chezmoitemplates/** tests/source_copy.py
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig home/private_dot_local/bin/executable_land tools/nx/suites.js
