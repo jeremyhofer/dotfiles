@@ -26,6 +26,7 @@ home/private_dot_local/bin/executable_wt-bootstrap  # kept: 3 launches, and the 
 tests/git-isolate.sh
 tests/post-apply.sh
 tests/pre-apply.sh
+tests/stand-in.sh  # kept: it runs a stand-in's sh body in the caller's place; another interpreter would add a launch to each call
 tests/test-adopt-audit.sh
 tests/test-adr-lint.sh
 tests/test-alert-digest.sh

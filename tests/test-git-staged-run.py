@@ -14,6 +14,9 @@ production. The gate is a small script that does one thing to the repository it 
 here touches any repository but the scratch ones: git ignores the machine's configuration, and the
 source copy of git-staged-run is the one under test, never a deployed one.
 
+The hook and each stand-in `git` are made by tests/stand_in.py, and the tool is a link to the source
+file, so no case writes a new program file; the helper says what that form no longer tests.
+
 Held: a gate that changes nothing passes (a lint-staged style rewrite and re-add included, a partial
 commit too); a gate that changes the shared config, HEAD, the current branch's commit or the set of
 paths the index lists is refused, by whatever route (a variable, `git -C .` from the root); other
@@ -45,6 +48,7 @@ from pathlib import Path
 
 import pytest
 from source_dir import source_path  # noqa: E402
+from stand_in import stand_in  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_git-staged-run"
@@ -59,9 +63,8 @@ class Rig:
         self.ran = tmp / "ran"
         bindir = tmp / "bin"
         bindir.mkdir()
-        tool = bindir / "git-staged-run"
-        tool.write_text(TOOL.read_text())
-        tool.chmod(0o755)
+        # A link: the tool is only run and read through it.
+        (bindir / "git-staged-run").symlink_to(TOOL)
         self.env = {k: v for k, v in os.environ.items()
                     if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
         self.env.update(
@@ -75,9 +78,8 @@ class Rig:
         self.git("add", "-A")
         self.git("commit", "-qm", "seed")
         hook = self.repo / ".git" / "hooks" / "pre-commit"
-        hook.write_text('#!/bin/sh\n[ -n "${SHIM_DIR:-}" ] && PATH="$SHIM_DIR:$PATH"\n'
-                        f'exec git-staged-run sh "{self.gate_path}"\n')
-        hook.chmod(0o755)
+        stand_in(hook, '[ -n "${SHIM_DIR:-}" ] && PATH="$SHIM_DIR:$PATH"\n'
+                       f'exec git-staged-run sh "{self.gate_path}"')
         with open(self.repo / "a.txt", "a") as f:
             f.write("more\n")
         self.git("add", "a.txt")
@@ -108,8 +110,7 @@ class Rig:
         shim.mkdir(exist_ok=True)
         count = self.tmp / "count"
         count.unlink(missing_ok=True)
-        (shim / "git").write_text(f"""#!/bin/sh
-for a in "$@"; do
+        stand_in(shim / "git", f"""for a in "$@"; do
   if [ "$a" = ls-files ]; then
     n=$(cat "{count}" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{count}"
     [ "$n" = "{fail_on}" ] && exit 9
@@ -117,7 +118,6 @@ for a in "$@"; do
 done
 exec "{REAL_GIT}" "$@"
 """)
-        (shim / "git").chmod(0o755)
         return self.commit(env={**self.env, "SHIM_DIR": str(shim)})
 
     @property
@@ -405,8 +405,7 @@ def test_two_linked_worktrees_at_once_keep_two_copies(rig):
 def test_git_launches(rig, edit, launches):
     shim = rig.tmp / "shim"
     shim.mkdir()
-    (shim / "git").write_text(f'#!/bin/sh\necho "$*" >> "{rig.tmp}/launches"\nexec "{REAL_GIT}" "$@"\n')
-    (shim / "git").chmod(0o755)
+    stand_in(shim / "git", f'echo "$*" >> "{rig.tmp}/launches"\nexec "{REAL_GIT}" "$@"')
     if edit:
         (rig.repo / "b.txt").write_text("b\nmine\n")
     rig.gate("exit 0")
@@ -420,8 +419,7 @@ def test_git_launches(rig, edit, launches):
 def test_git_launches_of_two_runs(rig, edit, launches):
     shim = rig.tmp / "shim"
     shim.mkdir()
-    (shim / "git").write_text(f'#!/bin/sh\necho "$*" >> "{rig.tmp}/launches"\nexec "{REAL_GIT}" "$@"\n')
-    (shim / "git").chmod(0o755)
+    stand_in(shim / "git", f'echo "$*" >> "{rig.tmp}/launches"\nexec "{REAL_GIT}" "$@"')
     if edit:
         (rig.repo / "b.txt").write_text("b\nmine\n")
     # The gate's own `git add` does not go through the shim.
@@ -759,14 +757,12 @@ def at_listing(rig, n, script):
     point between two runs. $PPID is the tool there."""
     shim = rig.tmp / "shim"
     shim.mkdir()
-    (shim / "git").write_text(f"""#!/bin/sh
-if [ "$1" = ls-files ]; then
+    stand_in(shim / "git", f"""if [ "$1" = ls-files ]; then
   echo x >> "{rig.tmp}/listings"
   [ "$(grep -c x "{rig.tmp}/listings")" != {n} ] || {{ {script}; }}
 fi
 exec "{REAL_GIT}" "$@"
 """)
-    (shim / "git").chmod(0o755)
     rig.env["PATH"] = f"{shim}:{rig.env['PATH']}"
 
 
@@ -877,8 +873,7 @@ def shim_git(rig, body):
     """Put a git first on the PATH of a direct run. `body` sees "$@", $REAL and $PPID (the tool)."""
     shim = rig.tmp / "shim"
     shim.mkdir()
-    (shim / "git").write_text(f'#!/bin/sh\nREAL="{REAL_GIT}"\n{body}\nexec "$REAL" "$@"\n')
-    (shim / "git").chmod(0o755)
+    stand_in(shim / "git", f'REAL="{REAL_GIT}"\n{body}\nexec "$REAL" "$@"')
     rig.env["PATH"] = f"{shim}:{rig.env['PATH']}"
 
 
@@ -1350,7 +1345,12 @@ def test_any_other_config_key_still_refuses(rig, key, beside):
     # "true" is a boolean where git wants one, and the name of a harmless command where a key names one.
     state = "git config worktrunk.state.main.marker now; " if beside else ""
     rig.gate(f"{state}git config {key} true")
-    assert rig.commit() != 0 and not rig.committed
+    try:
+        assert rig.commit() != 0 and not rig.committed
+    finally:
+        if key == "core.fsmonitor":
+            # "true" starts git's watcher at the next reading of the index, and it outlives the case.
+            rig.git("fsmonitor--daemon", "stop")
     assert f"> {key.lower() if key.count('.') == 1 else key}=true" in rig.out
     assert "worktrunk.state.main.marker" not in rig.out
 
@@ -1376,9 +1376,10 @@ def test_outside_a_commit_a_passing_gate_that_changed_config_exits_1(rig):
 
 
 def test_run_as_sh_file_the_line_2_launcher_still_works(rig):
-    # The line-2 shell launcher's coverage: every other case runs the tool as an executable copy
-    # (one process launch); this one runs the file as `sh <file>`, which a caller without the exec bit
-    # meets. The gate changes the config, so a launcher that never reached the tool shows as exit 127.
+    # The line-2 shell launcher's coverage: every other case runs the tool as an executable, through a
+    # link to the same file (one process launch); this one runs the file as `sh <file>`, which a caller
+    # without the exec bit meets. The gate changes the config, so a launcher that never reached the tool
+    # shows as exit 127.
     rig.gate("git config core.bare true")
     r = subprocess.run(["sh", str(TOOL), "sh", str(rig.gate_path)], cwd=rig.repo, env=rig.env,
                        capture_output=True, text=True)

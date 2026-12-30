@@ -312,7 +312,8 @@ test-guards-at-commit-msg.py        home/private_dot_local/bin/executable_git-se
 test-guards-at-commit-msg.py        home/private_dot_local/bin/executable_leak-guard home/private_dot_local/bin/executable_fleet-decl
 test-git-snapshot.sh                home/private_dot_local/bin/executable_git-snapshot home/private_dot_local/bin/executable_repo-read
 test-git-snapshot-safe.py           home/private_dot_local/bin/executable_git-snapshot home/private_dot_local/bin/executable_repo-read
-test-git-staged-run.py             home/private_dot_local/bin/executable_git-staged-run
+test-git-staged-run.py             home/private_dot_local/bin/executable_git-staged-run tests/stand_in.py tests/stand-in.sh
+test-stand-in.py                    tests/stand_in.py tests/stand-in.sh
 test-hc-status.sh                   home/private_dot_local/bin/executable_hc-status tests/stub-hc-server.py
 # hook-doctor's suite installs leak-guard, run-repo-gates, git-secret-scan, hook-launcher,
 # git-large-files, typo-lint and git-lockfile-lint from here.
