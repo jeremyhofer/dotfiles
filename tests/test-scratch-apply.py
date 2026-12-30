@@ -1967,12 +1967,12 @@ def photo(home):
     return found
 
 
-def meant_changes():
-    """What the move changes in the home folder of Linux: the list of the comparison."""
+def meant_changes(platform=sys.platform):
+    """What the move changes in a home folder of PLATFORM: the list of the comparison."""
     spec = importlib.util.spec_from_file_location("layout_compare", ROOT / "tests" / "test-layout-compare.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return {name for name, entry in module.ALLOWED.items() if "linux" in entry[0] and not name.endswith(".sh")}
+    return {name for name, entry in module.ALLOWED.items() if platform in entry[0] and not name.endswith(".sh")}
 
 
 class Rehearsal(Applied):
@@ -2142,12 +2142,12 @@ LAYER_LIST = "tests/test-layout-compare.py"
 # Run in a process of its own: the list imports the layer's helpers, whose names the base's have too.
 READ_THE_LIST = r"""import json, runpy, sys
 allowed = runpy.run_path(sys.argv[1]).get("ALLOWED", {})
-print("\n" + json.dumps([name for name, (systems, _digests, _reason) in allowed.items() if "linux" in systems]))
+print("\n" + json.dumps([name for name, (systems, _digests, _reason) in allowed.items() if sys.argv[2] in systems]))
 """
 
 
-def allowed_by_the_layer(scratch, repository, commit, address=None):
-    """The paths of Linux that the layer's ALLOWED names at COMMIT, read from an export of that commit:
+def allowed_by_the_layer(scratch, repository, commit, address=None, platform=sys.platform):
+    """The paths of PLATFORM that the layer's ALLOWED names at COMMIT, read from an export of that commit:
     its checkout holds whichever commit the test before left there."""
     export = Path(tempfile.mkdtemp(prefix="layer-list-", dir=scratch.root))
     scratch.must("git", "-C", str(repository), "archive", "-o", str(export / "commit.tar"), commit, address=address)
@@ -2156,17 +2156,28 @@ def allowed_by_the_layer(scratch, repository, commit, address=None):
     listed = export / "tree" / LAYER_LIST
     if not os.path.lexists(listed):
         return set()
-    done = scratch.run(sys.executable, "-I", "-B", "-c", READ_THE_LIST, str(listed))
+    done = scratch.run(sys.executable, "-I", "-B", "-c", READ_THE_LIST, str(listed), platform)
     if done.returncode:    # without what it said, which holds paths of the layer
         raise AssertionError("the layer's list of meant changes does not load")
     return set(json.loads(done.stdout.splitlines()[-1]))
 
 
+def managed(name, by="base"):
+    """The name that look() gives to NAME as a path that a layer manages."""
+    return "managed by the {}: {}".format(by, name)
+
+
+def but_for_the_listed(before, after, listed, by, address=None):
+    """shown(), without the paths that LISTED names. One of them may also be newly managed by the layer BY,
+    whose list it is, and by no other. None may stop being managed."""
+    new = {managed(name, by) for name in listed} - before.keys()
+    return shown(*({name: what for name, what in each.items() if name not in listed and name not in new}
+                   for each in (before, after)), address)
+
+
 def unmeant(before, after, meant, address=None):
-    """shown(), without the paths that the layer's list names. The settings get no exception."""
-    meant = set(meant) - {SETTINGS}
-    return shown(*({name: what for name, what in each.items() if name not in meant} for each in (before, after)),
-                 address)
+    """What the private layer's move changed and its list does not name. The settings get no exception."""
+    return but_for_the_listed(before, after, set(meant) - {SETTINGS}, "layer", address)
 
 
 def only_denies_more(start, end):
@@ -2194,15 +2205,29 @@ def but_for_the_rules_that_stay(start, end, start_file, end_file):
     return end
 
 
-def assert_the_way_back_gives_the_start(run, end):
+# What the moved base brings to a Mac only. chezmoi leaves a file that its source lost, so the way back does too.
+STAYS_ON_A_MAC = (".homebrew", ".homebrew/Brewfile")
+
+
+def but_for_what_stays(run, end, platform=sys.platform):
+    """The photo END, without the paths that may stay after the way back: on macOS those two, where the start
+    lacked them and they are as the moved base left them. A path still managed is a line of its own, and stays in."""
+    moved = run.under_the_old_layer
+    stays = {name for name in STAYS_ON_A_MAC if platform == "darwin" and name not in run.start
+             and name in moved and end.get(name) == moved[name]}
+    return {name: what for name, what in end.items() if name not in stays}
+
+
+def assert_the_way_back_gives_the_start(run, end, platform=sys.platform):
     """END is the home folder after the way back. A real layer's rules may stay in the settings then: the
     way back applies the base while the layer's newer rules are deployed, and the script that writes the
     settings does not run again. The base's next apply takes them out, so after it nothing differs."""
     if run.address:
         end = but_for_the_rules_that_stay(run.start, end, run.kept / "start" / SETTINGS, run.home / SETTINGS)
-    said = shown(run.start, end, run.address)
+    said = shown(run.start, but_for_what_stays(run, end, platform), run.address)
     assert not said, said
-    said = shown(run.start, run.apply("4 the base once more", layer=False), run.address)
+    end = run.apply("4 the base once more", layer=False)
+    said = shown(run.start, but_for_what_stays(run, end, platform), run.address)
     assert not said, said
 
 
@@ -2212,11 +2237,9 @@ def assert_the_fault_is_seen(start, end, named, address):
 
 
 def test_the_move_of_the_base_changes_only_what_is_meant(moved):
-    changed = differences(moved.start, moved.under_the_old_layer)
-    assert changed, "the base's move changed nothing, so it was not applied"
-    strange = {name: 0 for name in changed if name not in meant_changes()}
-    assert not strange, shown({n: moved.start.get(n) for n in strange}, {n: moved.under_the_old_layer.get(n) for n in strange},
-                              moved.address)
+    assert differences(moved.start, moved.under_the_old_layer), "the base's move changed nothing, so it was not applied"
+    said = but_for_the_listed(moved.start, moved.under_the_old_layer, meant_changes(), "base", moved.address)
+    assert not said, said
 
 
 def test_the_move_of_a_layer_changes_nothing(moved):
@@ -2249,22 +2272,34 @@ def test_the_way_back_from_between_the_base_and_the_layer(moved):
     run.apply("5 the base alone", layer=False)
     run.leave_bytecode()
     run.go(run.base[2], run.layer[2])
-    said = shown(run.start, run.apply("5 back from there"), run.address)
+    said = shown(run.start, but_for_what_stays(run, run.apply("5 back from there")), run.address)
     assert not said, said
+
+
+# The file that the planted way back forgets: one that the base manages on both systems.
+FORGOTTEN = ".editorconfig"
+
+
+def assert_managed_at_the_start(start, name):
+    """Without it the way back can't lose NAME, and the fault would go unseen for another reason."""
+    if managed(name) not in start:    # raised, not asserted: pytest would print every path
+        raise AssertionError("the planted fault needs a file that the base manages here, and {} is none".format(name))
 
 
 @pytest.mark.parametrize("fault, named", [
     ({"line": ""}, "home: not there -> 755 folder"),
-    ({"without": source_path("dot_xinitrc")}, "managed by the base: .xinitrc: managed -> not there"),
+    ({"without": source_path("dot_" + FORGOTTEN[1:])}, managed(FORGOTTEN) + ": managed -> not there"),
 ], ids=["without the line home", "without one file"])
 def test_a_fault_in_the_way_back_is_seen(moved, fault, named):
     run = moved
+    if "without" in fault:
+        assert_managed_at_the_start(run.start, FORGOTTEN)
     run.return_to("moved")
     run.go(base=run.take_back(run.base[0], **fault), layer=run.layer[2])
     assert_the_fault_is_seen(run.start, run.apply("a fault, " + named), named, run.address)
 
 
-# --- the two exceptions of the rehearsal, which need no apply --------------------------------------------
+# --- the exceptions of the rehearsal, which need no apply -------------------------------------------------
 
 def held(name, rights="644"):
     return {name: rights + " " + name}
@@ -2278,6 +2313,69 @@ def test_a_path_that_the_layers_list_does_not_name_is_refused():
     gone = {name: what for name, what in before.items() if not name.startswith("managed")}
     assert "managed by the base: .listed" in unmeant(before, gone, {".listed"})
     assert unmeant(before, before | held(".made-up/name"), {".listed"}, "/made-up/layer") == "1 paths differ"
+
+
+def test_a_path_is_newly_managed_only_where_the_list_of_its_layer_names_it():
+    before = {managed(".old", by): "managed" for by in ("base", "layer")}
+    new = managed(".new", "layer")
+    assert not unmeant(before, before | {".new": "644 a", new: "managed"}, {".new"})
+    assert unmeant(before, before | {new: "managed"}, {".other"}).startswith(new + ":")
+    assert unmeant(before, before | {managed(".new"): "managed"}, {".new"}).startswith(managed(".new") + ":")
+    assert unmeant(before, {managed(".old"): "managed"}, {".old"}).startswith(managed(".old", "layer") + ":")
+    assert unmeant(before, before | {managed(SETTINGS, "layer"): "managed"}, {SETTINGS})
+
+
+# A made-up home before the move, and what the move brings to a Mac.
+AT_THE_START = {".zshrc": "644 a", ".editorconfig": "644 b", managed(".zshrc"): "managed",
+                managed(".editorconfig"): "managed"}
+BROUGHT = {".homebrew": "755 folder", ".homebrew/Brewfile": "644 c"}
+MOVED_ON_A_MAC = AT_THE_START | BROUGHT | {managed(name): "managed" for name in BROUGHT}
+
+
+def test_the_moves_list_is_taken_for_the_system():
+    listed = {platform: meant_changes(platform) for platform in ("linux", "darwin")}
+    assert listed["darwin"] - listed["linux"] == set(BROUGHT)
+    assert ".config/ghostty/config" in listed["linux"] & listed["darwin"]
+    assert not but_for_the_listed(AT_THE_START, MOVED_ON_A_MAC, listed["darwin"], "base")
+    said = but_for_the_listed(AT_THE_START, MOVED_ON_A_MAC, listed["linux"], "base")
+    assert [line.rsplit(": ", 1)[0] for line in said.splitlines()] == sorted([*BROUGHT, *map(managed, BROUGHT)])
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["the first look", "the base once more"])
+@pytest.mark.parametrize("platform, stays, passes", [
+    ("darwin", BROUGHT, True),
+    ("darwin", {}, True),
+    ("linux", {}, True),
+    ("linux", BROUGHT, False),
+    ("darwin", BROUGHT | {".homebrew/other": "644 c"}, False),
+    ("darwin", BROUGHT | {".homebrew/Brewfile": "644 d"}, False),
+    ("darwin", BROUGHT | {".homebrew/Brewfile": "600 c"}, False),
+    ("darwin", BROUGHT | {".homebrew": "700 folder"}, False),
+    ("darwin", BROUGHT | {managed(".homebrew/Brewfile"): "managed"}, False),
+], ids=["a Mac", "a Mac with none", "Linux", "Linux with both", "another path", "another content", "other rights",
+        "other rights of the folder", "still managed"])
+def test_only_the_two_paths_of_a_mac_stay_after_the_way_back(platform, stays, passes, again):
+    good = AT_THE_START | (BROUGHT if platform == "darwin" else {})
+    end = AT_THE_START | stays
+    run = argparse.Namespace(start=AT_THE_START, under_the_old_layer=MOVED_ON_A_MAC, address=None,
+                             apply=lambda stage, layer: end if again else good)
+    with contextlib.nullcontext() if passes else pytest.raises(AssertionError, match="homebrew"):
+        assert_the_way_back_gives_the_start(run, good if again else end, platform)
+
+
+def test_a_path_that_was_there_at_the_start_is_no_path_that_stays():
+    start = AT_THE_START | BROUGHT | {".homebrew/Brewfile": "644 a person's"}
+    run = argparse.Namespace(start=start, under_the_old_layer=MOVED_ON_A_MAC)
+    assert shown(start, but_for_what_stays(run, MOVED_ON_A_MAC, "darwin")).startswith(".homebrew/Brewfile: ")
+
+
+def test_a_planted_fault_with_a_file_that_is_not_managed_names_it():
+    mac, linux = AT_THE_START, AT_THE_START | {managed(".xinitrc"): "managed"}
+    for start in (mac, linux):
+        assert_managed_at_the_start(start, FORGOTTEN)
+    assert_managed_at_the_start(linux, ".xinitrc")
+    with pytest.raises(AssertionError, match=r"and \.xinitrc is none"):
+        assert_managed_at_the_start(mac, ".xinitrc")
 
 
 def a_layer(scratch, files):
@@ -2306,10 +2404,11 @@ ALLOWED = {
 """
 
 
-def test_the_layers_list_is_read_at_its_commit_for_linux_alone(scratch):
+def test_the_layers_list_is_read_at_its_commit_for_one_system(scratch):
     repo, commit = a_layer(scratch, {LAYER_LIST: A_LIST, "tests/lib/source_dir.py": 'MADE_UP = ".made-up"\n'})
     (repo / LAYER_LIST).write_text('ALLOWED = {".later": (("linux",), (), "")}\n')    # the checkout is not read
-    assert allowed_by_the_layer(scratch, repo, commit) == {".made-up", ".made-up.sh"}
+    assert allowed_by_the_layer(scratch, repo, commit, platform="linux") == {".made-up", ".made-up.sh"}
+    assert allowed_by_the_layer(scratch, repo, commit, platform="darwin") == {".made-up", ".made-up-mac"}
 
 
 @pytest.mark.parametrize("files", [{}, {LAYER_LIST: "OTHER = 1\n"}], ids=["no file", "no list"])
@@ -2337,7 +2436,7 @@ def a_way_back(tmp_path, after, again=None, address="/made-up/layer", rights="60
         return {SETTINGS: "600 " + fingerprint(folder / SETTINGS)}
 
     run = argparse.Namespace(kept=tmp_path / "kept", home=tmp_path / "home", address=address, applied=[])
-    run.start = settings(run.kept / "start", START)
+    run.start = run.under_the_old_layer = settings(run.kept / "start", START)
     end = settings(run.home, after)
     end[SETTINGS] = rights + end[SETTINGS][3:]
 
