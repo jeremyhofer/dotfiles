@@ -91,6 +91,12 @@ Entries are newest first.
    ```
 
    Keep the `&&`. The command reads the pinned downloads too, so it needs GitHub where one of them is new.
+   Where GitHub is closed, name the file in the checkout. This needs no network to find it:
+
+   ```sh
+   t=$(chezmoi git -- rev-parse --show-toplevel) && brew bundle --file "$t/home/dot_homebrew/Brewfile"
+   ```
+
    The check before an apply reads the pulled list as well. It prints the command when a required tool is missing.
 
 **ACTION for a private layer, or a program of your own, that names an old place**
