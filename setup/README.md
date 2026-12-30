@@ -47,8 +47,8 @@ checkout **before** anything is applied (they're plain scripts here on purpose).
 
 ## The ordered flow
 
-Run `sh setup/bootstrap-mac.sh`; it does step 1, then the guarded apply's gate stops it until the overlay is ready — do
-steps 2–3, then re-run and it proceeds. Steps 2–3 need your judgment (and are where a Claude session helps).
+Run `sh setup/bootstrap-mac.sh`. It does step 1, then the guarded apply's gate stops it until the overlay is ready.
+Do steps 2–3, then re-run and it proceeds. Steps 2–3 need your judgment (and are where a Claude session helps).
 
 1. **Foundation** — `sh setup/bootstrap-mac.sh` (installs/verifies CLT + Homebrew, or only verifies them where
    the machine sets `installFoundation = false`; runs `brew bundle`, sets a default Node). No `$HOME` config is touched yet.
@@ -66,9 +66,9 @@ steps 2–3, then re-run and it proceeds. Steps 2–3 need your judgment (and ar
    Run `setup/adopt-audit` as you go to see what's still uncaptured.
 4. **Audit** — `sh setup/adopt-audit`. It must pass (nothing uncaptured) before the apply. This is also the gate
    inside step 5, so a clean audit here means the apply won't stop.
-5. **Guarded apply** — re-run `sh setup/bootstrap-mac.sh` (or `sh setup/chezmoi-safe-apply` directly). It: gates on
-   `adopt-audit`, **backs up** every file it will change to `~/.bootstrap-backups/<timestamp>/`, shows the diff,
-   asks to confirm, then applies the base and then the overlay.
+5. **Guarded apply** — re-run `sh setup/bootstrap-mac.sh`, or `sh setup/chezmoi-safe-apply` directly. It gates on
+   `adopt-audit` and **backs up** every file it will change to `~/.bootstrap-backups/<timestamp>/`. Then it shows
+   the diff, asks to confirm, and applies the base, then the overlay.
 6. **Verify** — open a fresh shell; confirm the expected config is in place and overlay overrides landed where you
    expect. Spot-check the things you migrated.
 7. **Cleanup** — once verified, decommission the old setup (e.g. remove the stow symlinks / retire `~/.dotfiles`),

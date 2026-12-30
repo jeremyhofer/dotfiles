@@ -93,6 +93,7 @@ OTHERS = {
     "the request runner and sessions start it; only its --check asks git, `ls-files` with core.fsmonitor=false":
         "fleet-decl",
     "a person or a commit hook starts it; `rev-parse` " + ASKS: "prose-lint",
+    "a person starts it; it asks chezmoi-overlay for the layer's top, by a `rev-parse`, which " + ASKS: "image-bump",
     "a person starts it; `git config --file` reads one file as text, and runs nothing": "sandbox-route-scan",
     "a person starts it; its git is `init` in an empty folder that it makes": "pre-commit-rebuild",
     "a person starts it; its git builds fixtures in a new folder of its own, before a session starts there":
@@ -149,6 +150,7 @@ HELD = {
         # rev-parse asks where MERGE_HEAD is, and runs nothing
         "? cat-file cat-file cat-file cat-file cat-file config config diff git git git log ls-files "
         "ls-remote ls-remote ls-tree rev-list rev-parse rev-parse rev-parse",
+    "image-bump": "git",
     "lint-tasknames": "? diff rev-parse rev-parse rev-parse",
     "loop-time": "? archive rev-parse rev-parse rev-parse status status",
     "portability-lint": "ls-files",

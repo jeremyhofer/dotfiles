@@ -617,11 +617,15 @@ def test_unwritable_state_directory_is_refused(env, tmp_path):
 LAUNCH = 'repo=$("$sp" fixture repo f1) || exit 1\n'
 
 
-@pytest.mark.parametrize("regime", ["real", "bare", "candidate"])
-def test_launch_argument_shapes(fake, regime, tmp_path):
+@pytest.mark.parametrize("regime, folder", [("real", ""), ("bare", ""), ("candidate", ""), ("candidate", "home")])
+def test_launch_argument_shapes(fake, regime, folder, tmp_path):
+    # The candidate can be an older commit, so its files are at the top or in the folder .chezmoiroot names.
     src = tmp_path / "src"
-    (src / "private_dot_local/bin").mkdir(parents=True)
-    (src / sp.CANDIDATE_HOOK).write_text("#!/bin/sh\n")
+    hook = src / folder / sp.CANDIDATE_HOOK
+    hook.parent.mkdir(parents=True)
+    hook.write_text("#!/bin/sh\n")
+    if folder:
+        (src / ".chezmoiroot").write_text(folder + "\n")
     body = LAUNCH + (f'"$sp" session launch s1 --regime {regime} --cwd "$repo" --add-dir "$repo" '
                      f'--allow Bash --allow "Read,Edit" --candidate-source {src} -- "--not a flag"\n"$sp" verdict FAIL x\n')
     make_suite(fake, {"c": (body, f'"{regime}"')})
@@ -642,10 +646,21 @@ def test_launch_argument_shapes(fake, regime, tmp_path):
         assert ps["sandbox"] == {"enabled": True, "allowUnsandboxedCommands": False}
         hooks = json.dumps(ps.get("hooks", {}))
         if regime == "candidate":
-            assert str(src.resolve() / sp.CANDIDATE_HOOK) in hooks
+            assert str(src.resolve() / folder / sp.CANDIDATE_HOOK) in hooks
             assert ps["enabledPlugins"] == {"worktrunk@worktrunk": True}
         else:
             assert "hooks" not in ps and "enabledPlugins" not in ps
+
+
+@pytest.mark.parametrize("held", ["home", "gone", "", "..", "/"])
+def test_a_candidate_whose_hook_is_not_below_its_source_folder_is_refused(tmp_path, held):
+    hook = tmp_path / sp.CANDIDATE_HOOK
+    hook.parent.mkdir(parents=True)
+    hook.write_text("#!/bin/sh\n")
+    (tmp_path / "home").mkdir()
+    (tmp_path / ".chezmoiroot").write_text(held)
+    with pytest.raises(sp.Usage, match="chezmoiroot|candidate regime's hook"):
+        sp.regime_flags("candidate", tmp_path, str(tmp_path))
 
 
 def test_a_session_left_under_the_fixtures_stops_a_run_before_it_starts_anything(fake):

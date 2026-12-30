@@ -264,8 +264,10 @@ ROOTS
 =====
 The descriptor of a service is <root>/<service>/image_bump.py. --root names the directory that
 holds the service directories. Without it: `check` reads the source tree of the private layer,
-named by IMAGE_BUMP_SOURCE_ROOT (default ~/.local/share/chezmoi-overlay/dot_dotlocal); the
-other verbs read the deployed tree, named by IMAGE_BUMP_ROOT (default ~/.dotlocal).
+named by IMAGE_BUMP_SOURCE_ROOT; the other verbs read the deployed tree, named by IMAGE_BUMP_ROOT
+(default ~/.dotlocal). With no IMAGE_BUMP_SOURCE_ROOT, `check` asks chezmoi-overlay for the layer's
+checkout, and reads dot_dotlocal below the folder that .chezmoiroot names there, or below its top.
+It stops (2) where the answer is no folder.
 
 DESCRIPTOR
 ==========
@@ -572,10 +574,37 @@ def descriptor_problems(module, directory):
     return problems
 
 
+def layer_source():
+    """The folder that chezmoi reads in the private layer's checkout. chezmoi-overlay holds the
+    checkout's place, so it is asked, and no path to it is typed here."""
+    program = shutil.which("chezmoi-overlay")
+    if program is None:
+        # Over ssh and in a launch agent ~/.local/bin, where the wrapper is deployed, can be off PATH.
+        program = os.path.expanduser("~/.local/bin/chezmoi-overlay")
+        if not os.access(program, os.X_OK):
+            raise EnvError("chezmoi-overlay is not on PATH and not in ~/.local/bin, so the private "
+                           "layer can't be found; pass --root DIR or set IMAGE_BUMP_SOURCE_ROOT")
+    # A hook's GIT_DIR and its companions name the repository being committed, not the layer.
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    said = run_cmd([program, "git", "--", "rev-parse", "--show-toplevel"], env=env)
+    top = os.fsdecode(said).rstrip("\n")
+    if not top or not os.path.isdir(top):
+        raise EnvError("chezmoi-overlay named no folder as the private layer's checkout: %r" % top)
+    named = os.path.join(top, ".chezmoiroot")
+    if not os.path.isfile(named):
+        return top
+    # chezmoi's rule: the whole file without the space at its ends is one path below the top.
+    with open(named, encoding="utf-8") as fh:
+        held = fh.read().strip()
+    source = os.path.normpath(os.path.join(top, held))
+    if not held or os.path.isabs(held) or ".." in held.split("/") or not os.path.isdir(source):
+        raise EnvError("%s names no folder there: %r" % (named, held))
+    return source
+
+
 def default_root(verb):
     if verb == "check":
-        return os.environ.get("IMAGE_BUMP_SOURCE_ROOT") or os.path.expanduser(
-            "~/.local/share/chezmoi-overlay/dot_dotlocal")
+        return os.environ.get("IMAGE_BUMP_SOURCE_ROOT") or os.path.join(layer_source(), "dot_dotlocal")
     return os.environ.get("IMAGE_BUMP_ROOT") or os.path.expanduser("~/.dotlocal")
 
 
@@ -597,11 +626,11 @@ def cmd_validate(args):
 
 # ---------------------------------------------------------------- check
 
-def run_cmd(argv):
+def run_cmd(argv, env=None):
     """Run an external command; return its stdout as BYTES (a manifest digest is the hash of
     the exact bytes, so no newline translation). Any failure is an EnvError."""
     try:
-        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     except OSError as exc:
         raise EnvError("cannot run %s: %s" % (argv[0], exc.strerror))
     if proc.returncode != 0:

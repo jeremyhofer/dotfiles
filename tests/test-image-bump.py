@@ -492,6 +492,7 @@ def test_the_no_descriptor_error_drops_the_root_hint_when_root_was_passed(work, 
 def test_every_verb_names_root_only_when_it_was_not_passed(work, tool, monkeypatch, verb):
     (work / "root").mkdir()
     monkeypatch.setenv("IMAGE_BUMP_ROOT", str(work / "root"))
+    monkeypatch.setenv("IMAGE_BUMP_SOURCE_ROOT", str(work / "root"))
     expect(tool(*verb), 4, "pass --root DIR to point at a source tree",
            label="no --root", stream="err")
     result = tool(*verb, "--root", work / "root")
@@ -523,6 +524,54 @@ def test_image_bump_root_is_the_default_root(work, tool, monkeypatch):
     write_service(work / "root", "good", descriptor_text())
     monkeypatch.setenv("IMAGE_BUMP_ROOT", str(work / "root"))
     expect(tool("validate", "good"), 0, label="IMAGE_BUMP_ROOT is the default root")
+
+
+def private_layer(work, text, where="home/.local/bin"):
+    """A chezmoi-overlay in WORK/WHERE that logs its call and runs the shell lines TEXT."""
+    program = work / where / "chezmoi-overlay"
+    program.parent.mkdir(parents=True)
+    program.write_text('#!/bin/sh\nprintf "%%s\\n" "$*" "${GIT_DIR-unset}" > "%s/asked"\n%s\n' % (work, text))
+    program.chmod(0o755)
+
+
+@pytest.mark.parametrize("root, below", [(None, ""), ("home\n", "home"), (" a/b \n", "a/b")])
+@pytest.mark.parametrize("on_path", [True, False], ids=["on-path", "not-on-path"])
+def test_check_reads_the_folder_that_chezmoi_reads_in_the_layers_checkout(work, tool, monkeypatch, root, below, on_path):
+    top = work / "layer"
+    (top / below).mkdir(parents=True)
+    if root is not None:
+        (top / ".chezmoiroot").write_text(root)
+    private_layer(work, 'echo "%s"' % top, "bin" if on_path else "home/.local/bin")
+    monkeypatch.setenv("PATH", str(work / "bin"))
+    monkeypatch.setenv("GIT_DIR", str(work / "elsewhere"))      # as in a hook of another repository
+    want = os.path.join(str(top), below, "dot_dotlocal") if below else str(top / "dot_dotlocal")
+    expect(tool("check", "absent", "1.2.3"), 4, "no descriptor at %s/absent/image_bump.py;" % want,
+           label="check's own root", stream="err")
+    assert (work / "asked").read_text() == "git -- rev-parse --show-toplevel\nunset\n"
+
+
+@pytest.mark.parametrize("says, held, text", [
+    ("exit 0", None, "named no folder"), ("echo gone", None, "named no folder"),
+    ("echo no overlay >&2; exit 1", None, "no overlay"), ('echo "$HOME/layer"', "", "names no folder"),
+    ('echo "$HOME/layer"', "gone", "names no folder"), ('echo "$HOME/layer"', "../bin", "names no folder"),
+    ('echo "$HOME/layer"', "/", "names no folder"), (None, None, "chezmoi-overlay")])
+def test_check_stops_where_it_can_not_find_the_layer(work, tool, monkeypatch, says, held, text):
+    layer = work / "home/layer"
+    layer.mkdir()
+    (work / "home/bin").mkdir()
+    if held is not None:
+        (layer / ".chezmoiroot").write_text(held)
+    if says is not None:
+        private_layer(work, says)
+    monkeypatch.setenv("PATH", str(work / "bin"))
+    expect(tool("check", "absent", "1.2.3"), 2, text, label="no layer", stream="err")
+
+
+def test_a_named_source_root_asks_nobody(work, tool, monkeypatch):
+    private_layer(work, "exit 1")
+    monkeypatch.setenv("IMAGE_BUMP_SOURCE_ROOT", str(work / "root"))
+    expect(tool("check", "absent", "1.2.3"), 4, "no descriptor at %s/absent" % (work / "root"), label="named", stream="err")
+    assert not (work / "asked").exists()
 
 
 def test_the_pin_reader_and_version_helpers():
@@ -2783,11 +2832,11 @@ MUTANTS = [
     ("contract-shebang", "the shebang names an interpreter other than python3",
      "#!/usr/bin/python3 -I\n", "#!/usr/bin/python -I\n", "test_contract_the_shebang_is_the_fixed_python"),
     ("contract-path-lookup", "external programs are not looked up on PATH",
-     "        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n"
+     "        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)\n"
      "    except OSError as exc:\n        raise EnvError(\"cannot run %s: %s\" % (argv[0], exc.strerror))\n"
      "    if proc.returncode != 0:",
      "        proc = subprocess.run([\"/nonexistent/\" + argv[0]] + argv[1:], stdout=subprocess.PIPE, "
-     "stderr=subprocess.PIPE)\n"
+     "stderr=subprocess.PIPE, env=env)\n"
      "    except OSError as exc:\n        raise EnvError(\"cannot run %s: %s\" % (argv[0], exc.strerror))\n"
      "    if proc.returncode != 0:",
      "test_contract_external_programs_are_found_on_path"),

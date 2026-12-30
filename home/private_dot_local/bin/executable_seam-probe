@@ -1819,21 +1819,34 @@ def session_cwd(cwd: str) -> Path:
     return p
 
 
+def candidate_hook(checkout: Path) -> Path:
+    """The worktree hook of a dotfiles checkout, below the folder that its .chezmoiroot names, or below
+    its top where it has none: a candidate can be a commit of either form."""
+    source, named = checkout, checkout / ".chezmoiroot"
+    if named.is_file():
+        held = named.read_text().strip()
+        source = checkout / held
+        if not held or held.startswith("/") or ".." in held.split("/") or not source.is_dir():
+            raise Usage(f"{named} names no folder there: {held!r}")
+    hook = source / CANDIDATE_HOOK
+    if not hook.is_file():
+        raise Usage(f"the candidate regime's hook {hook} does not exist")
+    return hook
+
+
 def regime_flags(regime: str, cwd: Path, candidate_source: str | None) -> list[str]:
     """The flags a regime adds. real: none, so the user's settings, hooks and plugins apply.
     bare: project settings only, from a fixture project file that turns background isolation off
     and the sandbox on, unsandboxed commands refused, as a home seat runs. candidate: bare, plus
-    the worktree hook wired from a dotfiles source tree and worktrunk's plugin enabled."""
+    the worktree hook wired from a dotfiles checkout and worktrunk's plugin enabled."""
     if regime == "real":
         return []
     data = json.loads(json.dumps(BARE_SETTINGS))
     if regime == "candidate":
         src = candidate_source or os.environ.get("SEAM_PROBE_CANDIDATE_SOURCE")
         if not src:
-            raise Usage("the candidate regime needs --candidate-source (or SEAM_PROBE_CANDIDATE_SOURCE): a dotfiles source tree")
-        hook = Path(src).expanduser().resolve() / CANDIDATE_HOOK
-        if not hook.is_file():
-            raise Usage(f"the candidate regime's hook {hook} does not exist")
+            raise Usage("the candidate regime needs --candidate-source (or SEAM_PROBE_CANDIDATE_SOURCE): a dotfiles checkout")
+        hook = candidate_hook(Path(src).expanduser().resolve())
 
         def wired(arg: str) -> list[dict]:
             return [{"type": "command", "command": f"{shlex.quote(str(hook))} {arg}"}]

@@ -30,8 +30,24 @@ out=$(lint "$h" "$r") && rc=0 || rc=$?
 [ "$rc" -eq 1 ] || { echo "FAIL: expected exit 1 for a colon-separated name, got $rc"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'separator' || { echo "FAIL: finding does not name the separator rule"; echo "$out"; exit 1; }
 
-out=$(lint "$tmp/no-skill-home" "$tmp/clean") && rc=0 || rc=$?
+# Installed, the tool has the deployed page and no other: a page in a checkout under $HOME is not read.
+n="$tmp/no-skill-home"; mkdir -p "$n/.local/bin"
+cp "$tool" "$n/.local/bin/lint-tasknames"
+for d in "$n/.local/share/chezmoi" "$n/.local/share/chezmoi/${SOURCE_DIR}" "$n"; do
+  mkdir -p "$d/dot_claude/skills/naming-build-tasks"
+  cp "$h/.claude/skills/naming-build-tasks/SKILL.md" "$d/dot_claude/skills/naming-build-tasks/"
+done
+out=$(env -i PATH="$PATH" HOME="$n" python3 "$n/.local/bin/lint-tasknames" "$tmp/clean" 2>&1) && rc=0 || rc=$?
 [ "$rc" -eq 2 ] || { echo "FAIL: expected exit 2 with no skill, got $rc"; echo "$out"; exit 1; }
+
+# In a source tree with no deployed page it reads the page beside itself, and with one the deployed page.
+s="$tmp/tree/some"; mkdir -p "$s/private_dot_local/bin" "$s/dot_claude/skills/naming-build-tasks" "$tmp/bare-home" "$tmp/odd"
+cp "$tool" "$s/private_dot_local/bin/executable_lint-tasknames"
+echo '| `oddly` | a verb of this tree alone |' > "$s/dot_claude/skills/naming-build-tasks/SKILL.md"
+printf '{"scripts": {"oddly-named": "true"}}\n' > "$tmp/odd/package.json"
+beside() { env -i PATH="$PATH" HOME="$1" python3 "$s/private_dot_local/bin/executable_lint-tasknames" --strict "$tmp/odd" 2>&1; }
+out=$(beside "$tmp/bare-home") || { echo "FAIL: the page beside the tool was not read"; echo "$out"; exit 1; }
+out=$(beside "$h") && { echo "FAIL: the deployed page did not come first"; echo "$out"; exit 1; }
 
 # A path that is not a directory, or an option the tool does not know, is a usage error (exit 2).
 # Both once printed "clean." and exited 0, so a mistyped path in a hook read as a clean repository.

@@ -105,10 +105,10 @@ import sys
 import threading
 from pathlib import Path
 
-SKILL_CANDIDATES = [
-    Path.home() / ".claude/skills/naming-build-tasks/SKILL.md",
-    Path.home() / ".local/share/chezmoi/dot_claude/skills/naming-build-tasks/SKILL.md",
-]
+SKILL_CANDIDATES = [Path.home() / ".claude/skills/naming-build-tasks/SKILL.md"]
+if Path(__file__).name.startswith("executable_"):
+    # Run from a dotfiles source tree, where no page need be deployed: the page beside this file.
+    SKILL_CANDIDATES.append(Path(__file__).resolve().parents[2] / "dot_claude/skills/naming-build-tasks/SKILL.md")
 
 NPM_LIFECYCLE = {
     "prepare", "prepublish", "prepublishOnly", "prepack", "postpack",
