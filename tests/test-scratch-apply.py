@@ -2531,6 +2531,13 @@ RECORDS = """
 """
 KINDS = ("a layer with a record", "a layer without one", "no layer")
 KEPT = "dotfiles-before"
+# How many paths OLD_VERSION manages on each system, without a layer and with the one of its own skeleton: what
+# chezmoi lists for that commit when it is given the system's name. A Mac has no desktop files and no timers.
+OLD_MANAGES = {"linux": (308, 326), "darwin": (272, 290)}
+# The newer version changes 139 of them on Linux, and 133 on a Mac.
+CHANGES_MORE_THAN = 100
+# Where the Python of a Mac's own system writes its byte code, for each module that a program imports.
+APPLES_BYTE_CODE = "Library/Caches/com.apple.python/"
 
 
 def save_block(text):
@@ -2579,7 +2586,11 @@ class CatchingUp(Rehearsal):
         self.python = "/usr/bin/python3" if kind == "a layer without one" else "python3"
         self.back = scratch.run(self.python, str(self.home / KEPT / "go-back"))
         self.rows = [line.split("\t")[2:7] for line in ledger.read_text().splitlines()[before:]]
-        self.end = self.look()
+        # A way back that stopped halfway can leave a source that chezmoi doesn't read: one more fault to say.
+        try:
+            self.end, self.unseen = self.look(), ""
+        except AssertionError as e:
+            self.end, self.unseen = {}, str(e)
 
     def done(self, label, *args):
         self.step(label, *args)
@@ -2656,9 +2667,13 @@ def not_as_it_was(start, end):
 
 
 def left_behind(start, end):
-    """The files that no layer manages and that differ, but for the folder of the save. Said, not judged."""
-    return [name for name in differences(start, end) if name not in managed_names(start) | managed_names(end)
-            and not name.startswith(("managed by the ", KEPT)) and "folder" not in end.get(name, "")]
+    """The files that no layer manages and that differ, but for the folder of the save. Said, not judged. The byte
+    code of a Mac's own Python is one entry: it is a file for each module."""
+    names = [name for name in differences(start, end) if name not in managed_names(start) | managed_names(end)
+             and not name.startswith(("managed by the ", KEPT)) and "folder" not in end.get(name, "")]
+    others = [name for name in names if not name.startswith(APPLES_BYTE_CODE)]
+    code = len(names) - len(others)
+    return others + (["{} ({} files of byte code)".format(APPLES_BYTE_CODE, code)] if code else [])
 
 
 def assert_gone_back(done):
@@ -2704,28 +2719,100 @@ def caught_up(request, options):
                        make=lambda root, chezmoi, network: CatchingUp(root, chezmoi, options, network, request.param))
 
 
-def test_go_back_gives_the_old_version_again(caught_up, capsys):
-    run = caught_up
-    assert run.saved == ["saved"]
+def changed_by_the_newer(run):
+    return [name for name in managed_names(run.start) if run.start.get(name) != run.newer.get(name)]
+
+
+# Each check takes the run and the system. It gives back what is wrong, or raises it.
+
+def the_save(run, _platform):
+    return "" if run.saved == ["saved"] else "its last line is {}".format(run.saved)
+
+
+def the_record_of_the_layer(run, _platform):
     record = (run.home / KEPT / "apply-status.txt").read_text()
-    assert ("no apply recorded" in record.partition("\noverlay ")[2]) == (run.kind != "a layer with a record"), record
-    if run.layered:
-        fragment = ".dotlocal/claude/settings-declared"
-        assert run.start[fragment] != run.newer[fragment], "the newer layer was not applied"
-    names = managed_names(run.start)
-    changed = [name for name in names if run.start.get(name) != run.newer.get(name)]
-    assert len(names) > 300 and len(changed) > 100, "the two versions were not both applied"
+    if ("no apply recorded" in record.partition("\noverlay ")[2]) == (run.kind != "a layer with a record"):
+        return ""
+    return "not that of {}:\n{}".format(run.kind, record)
+
+
+def the_old_version(run, platform):
+    """What chezmoi lists comes from the source, so the list alone doesn't say that the files were written."""
+    names, least = managed_names(run.start), OLD_MANAGES[platform][run.layered]
+    wrong = [] if len(names) >= least else ["it manages {} paths here, and should manage {}".format(len(names), least)]
+    lacking = sorted(name for name in names if name not in run.start)
+    if lacking:
+        wrong.append("{} paths that it manages were not there after its apply: {}".format(len(lacking), " ".join(lacking)))
+    return "; ".join(wrong)
+
+
+def the_newer_version(run, _platform):
+    changed = len(changed_by_the_newer(run))
+    if changed > CHANGES_MORE_THAN:
+        return ""
+    return "it changed {} managed paths, and should change more than {}".format(changed, CHANGES_MORE_THAN)
+
+
+def the_newer_layer(run, _platform):
+    fragment = ".dotlocal/claude/settings-declared"
+    same = run.layered and run.start.get(fragment) == run.newer.get(fragment)
+    return "it was not applied: {} did not change".format(fragment) if same else ""
+
+
+def the_end_of_go_back(run, _platform):
     assert_gone_back(run.back)
+
+
+def the_two_switches(run, _platform):
     assert_both_switches_were_seen(run.back.stdout, run.rows, run.old)
-    assert traces_of_suites(run.home) == []
+
+
+def the_traces_of_suites(run, _platform):
+    return " ".join(traces_of_suites(run.home))
+
+
+def the_calls(run, _platform):
     assert_only_known_calls(run.scratch.standins)
-    said = not_as_it_was(run.start, run.end)
-    assert not said, said
+
+
+def the_managed_paths(run, _platform):
+    return run.unseen or not_as_it_was(run.start, run.end)
+
+
+CHECKS = (the_save, the_record_of_the_layer, the_old_version, the_newer_version, the_newer_layer, the_end_of_go_back,
+          the_two_switches, the_traces_of_suites, the_calls, the_managed_paths)
+
+
+def faults_of(run, platform=sys.platform):
+    """What each check finds wrong. One that fails, or that can't read what it needs, keeps no other from running."""
+    found = []
+    for check in CHECKS:
+        try:
+            said = check(run, platform)
+        except AssertionError as e:
+            said = str(e)
+        except Exception as e:
+            said = "it could not be checked ({}: {})".format(type(e).__name__, e)
+        if said:
+            found.append("{}: {}".format(check.__name__.replace("_", " "), said))
+    return found
+
+
+def counts_of(run):
+    names = managed_names(run.start)
+    return ("{}, by {}: {} managed paths, {} of them files or links; the newer version had changed {}; other files that "
+            "differ: {}".format(run.kind, run.python, len(names), len([n for n in names if "folder" not in run.start.get(n, "folder")]),
+                                len(changed_by_the_newer(run)),
+                                "not seen" if run.unseen else " ".join(left_behind(run.start, run.end)) or "none"))
+
+
+def test_go_back_gives_the_old_version_again(caught_up, capsys):
+    """One run shows every fault, since on a Mac each run is a person's."""
+    found = faults_of(caught_up)
     with capsys.disabled():
-        print("\ngone back with {}, by {}: {} managed paths, {} of them files or links, are as they were; the newer version had "
-              "changed {}; other files that differ: {}".format(
-                  run.kind, run.python, len(names), len([n for n in names if "folder" not in run.start.get(n, "folder")]), len(changed),
-                  " ".join(left_behind(run.start, run.end)) or "none"), end="")
+        print("\n{} {}".format("NOT gone back with" if found else "gone back with", counts_of(caught_up)), end="")
+    if found:
+        pytest.fail("{} of {} checks failed\n{}".format(len(found), len(CHECKS), "\n".join(found)), pytrace=False)
 
 
 def test_a_fault_after_the_real_way_back_is_seen(caught_up):
@@ -2766,6 +2853,11 @@ def test_a_managed_path_that_differs_after_the_way_back_is_named(change, named):
 def test_a_file_that_the_way_back_leaves_is_said():
     end = BACK | {".own": "644 b", ".new": "755 folder", ".left": "644 c", KEPT + "/list": "644 c", ".zshrc": "644 b"}
     assert left_behind(BACK, end) == [".left", ".own"]
+
+
+def test_the_byte_code_of_a_macs_own_python_is_one_entry():
+    code = {APPLES_BYTE_CODE + "made/up/{}.pyc".format(name): "644 c" for name in "abc"}
+    assert left_behind(BACK, BACK | code | {".left": "644 c"}) == [".left", APPLES_BYTE_CODE + " (3 files of byte code)"]
 
 
 @pytest.mark.parametrize("code, said, passes", [
@@ -2815,6 +2907,109 @@ def test_a_run_of_the_suites_leaves_traces(tmp_path):
     (state / "post-apply.last").write_text("x")
     (source / "node_modules").mkdir()
     assert traces_of_suites(tmp_path) == ["node_modules", "post-apply.last", "pre-apply-1.log"]
+
+
+FRAGMENT = ".dotlocal/claude/settings-declared"
+
+
+def a_good_run(tmp_path, platform, kind):
+    """A made-up run without a fault, with as many paths as the old version manages on PLATFORM."""
+    layered = kind != "no layer"
+    names = [FORGOTTEN, FRAGMENT, *("made-up/{}".format(n) for n in range(OLD_MANAGES[platform][layered] - 2))]
+    start = {name: "644 old" for name in names} | {managed(name): "managed" for name in names}
+    kept, state = tmp_path / KEPT, tmp_path / ".local/state/dotfiles"
+    kept.mkdir()
+    state.mkdir(parents=True)
+    (kept / "apply-status.txt").write_text("base  apply\noverlay  {}\n".format(
+        "apply" if kind == "a layer with a record" else "no apply recorded"))
+    return argparse.Namespace(
+        kind=kind, layered=layered, python="python3", home=tmp_path, saved=["saved"], old="abc1234" + "0" * 33, unseen="",
+        start=start, newer=start | {name: "644 new" for name in names[:CHANGES_MORE_THAN + 1]}, end=dict(start), rows=ROWS,
+        back=argparse.Namespace(returncode=0, stdout="\n".join([*SWITCHED, "Gone back. Now do the steps"]), stderr=""),
+        scratch=argparse.Namespace(standins=argparse.Namespace(unknown=lambda: [])))
+
+
+def drop(look, *names):
+    for name in names:
+        del look[name]
+
+
+# A fault for each check, and what it says. Each is planted in a run that is good but for it.
+PLANTED = {
+    the_save: (lambda run: run.saved.clear(), "its last line is []"),
+    the_record_of_the_layer: (lambda run: (run.home / KEPT / "apply-status.txt").write_text(
+        "base  apply\noverlay  " + ("no apply recorded" if run.kind == "a layer with a record" else "apply")), "not that of "),
+    the_old_version: (lambda run: drop(run.start, "made-up/200"), "1 paths that it manages were not there after its apply: made-up/200"),
+    the_newer_version: (lambda run: run.newer.update({"made-up/0": "644 old"}), "and should change more than 100"),
+    the_newer_layer: (lambda run: run.newer.update({FRAGMENT: "644 old", "made-up/200": "644 new"}), "it was not applied"),
+    the_end_of_go_back: (lambda run: setattr(run.back, "returncode", 3), "go-back exited 3"),
+    the_two_switches: (lambda run: setattr(run, "rows", []), "the ledger's lines are []"),
+    the_traces_of_suites: (lambda run: (run.home / ".local/state/dotfiles/pre-apply-1.log").write_text("x"), "pre-apply-1.log"),
+    the_calls: (lambda run: setattr(run.scratch.standins, "unknown", lambda: ["brew made-up"]), "brew made-up"),
+    the_managed_paths: (lambda run: run.end.update({FORGOTTEN: "644 other"}), FORGOTTEN + ": 644 old -> 644 other"),
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("platform", OLD_MANAGES)
+def test_a_good_way_back_has_no_fault(tmp_path, platform, kind):
+    run = a_good_run(tmp_path, platform, kind)
+    assert faults_of(run, platform) == []
+    assert "{} managed paths".format(OLD_MANAGES[platform][run.layered]) in counts_of(run)
+
+
+def test_each_check_has_a_planted_fault():
+    assert tuple(PLANTED) == CHECKS
+
+
+@pytest.mark.parametrize("platform", OLD_MANAGES)
+@pytest.mark.parametrize("check", CHECKS, ids=lambda check: check.__name__)
+def test_each_planted_fault_is_said_by_its_check_alone(tmp_path, platform, check):
+    run = a_good_run(tmp_path, platform, "a layer with a record")
+    plant_it, says = PLANTED[check]
+    plant_it(run)
+    found = faults_of(run, platform)
+    said = check.__name__.replace("_", " ") + ": "
+    # A path that was not there at the start is one that differs at the end too.
+    also = [the_managed_paths] if check is the_old_version else []
+    assert found[0].startswith(said) and says in found[0], found
+    assert [line.split(": ", 1)[0] for line in found[1:]] == [c.__name__.replace("_", " ") for c in also]
+
+
+@pytest.mark.parametrize("platform", OLD_MANAGES)
+@pytest.mark.parametrize("kind", KINDS)
+def test_one_managed_path_too_few_is_a_fault(tmp_path, platform, kind):
+    run = a_good_run(tmp_path, platform, kind)
+    for look in (run.start, run.newer, run.end):
+        drop(look, "made-up/200", managed("made-up/200"))
+    least = OLD_MANAGES[platform][run.layered]
+    assert faults_of(run, platform) == ["the old version: it manages {} paths here, and should manage {}".format(least - 1, least)]
+
+
+def test_every_fault_is_said_at_once_with_the_counts(tmp_path, capsys):
+    """Its line of counts is captured: "NOT gone back" has no place in the output of a run that passes."""
+    run = a_good_run(tmp_path, sys.platform, "a layer with a record")
+    for plant_it, _says in PLANTED.values():
+        plant_it(run)
+    drop(run.newer, "made-up/200")
+    with pytest.raises(pytest.fail.Exception) as failed:
+        test_go_back_gives_the_old_version_again(run, argparse.Namespace(disabled=contextlib.nullcontext))
+    assert capsys.readouterr().out.startswith("\nNOT gone back with a layer with a record, by python3: ")
+    lines = str(failed.value).splitlines()
+    assert lines[0] == "{0} of {0} checks failed".format(len(CHECKS))
+    for check, (_plant, says) in PLANTED.items():
+        assert any(line.startswith(check.__name__.replace("_", " ") + ": ") for line in lines), check
+        assert says in str(failed.value), says
+
+
+def test_a_check_that_cannot_read_stops_no_other(tmp_path):
+    run = a_good_run(tmp_path, "darwin", "a layer with a record")
+    (run.home / KEPT / "apply-status.txt").unlink()
+    run.unseen, run.end = "managed by the base exited 1", {}
+    found = faults_of(run, "darwin")
+    assert [line.split(": ", 1)[0] for line in found] == ["the record of the layer", "the managed paths"]
+    assert "it could not be checked (FileNotFoundError: " in found[0] and "exited 1" in found[1]
+    assert counts_of(run).endswith("other files that differ: not seen")
 
 
 def test_the_save_block_is_the_one_of_the_section():
