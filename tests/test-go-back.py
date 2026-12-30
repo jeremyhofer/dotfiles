@@ -284,7 +284,9 @@ class Machine:
         found = {}
         for path in sorted(self.home.rglob("*")):
             name = path.relative_to(self.home).as_posix()
-            if name.startswith(("dotfiles-before", ".cache", ".local/state", "offline")) or "/.git/" in "/" + name + "/" \
+            # On a Mac, the system's own Python writes its byte code into Library/Caches/com.apple.python/.
+            if name.startswith(("dotfiles-before", ".cache", ".local/state", "offline",
+                                "Library/Caches/com.apple.python/")) or "/.git/" in "/" + name + "/" \
                     or name.endswith("boltdb") or name == "ran" or name.startswith(("broken-", "suites-", "interrupt")):
                 continue
             if path.is_symlink():
