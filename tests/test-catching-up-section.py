@@ -501,7 +501,11 @@ class Base:
         if not exe:
             pytest.skip("chezmoi not installed")
         self.home, self.name, self.top = home, name, home.root / ".local/share" / name
-        home.put("empty.toml")
+        # The old base's two apply hooks: its suites before, which fail where the home holds `suites-fail`,
+        # and the record of a finished apply after.
+        home.put("empty.toml", '[hooks.apply.pre]\ncommand = "sh"\nargs = ["-c", \'[ ! -e "$HOME/suites-fail" ] || '
+                 '{ echo "Apply ABORTED, nothing was deployed" >&2; exit 1; }\']\n'
+                 '[hooks.apply.post]\ncommand = "sh"\nargs = ["-c", \'echo done >> "$HOME/post"\']\n')
         home.tool(name, 'exec "%s" --config "$HOME/empty.toml" --source "$HOME/.local/share/%s" --destination "$HOME" '
                   '--persistent-state "$HOME/%s.db" --cache "$HOME/cache-%s" --no-tty "$@"' % (exe, name, name, name))
 
@@ -624,6 +628,129 @@ def test_a_script_that_fails_leaves_the_rest_to_keep_going(base, broken):
     base.home.put("ran")
     base.ask("apply", "--force")
     need(broken in base.home.read("ran").split(), "scripts: the failed one did not run again")
+
+
+def in_place(base, shell="zsh"):
+    """(the check before step 5 says go, what it printed)."""
+    code, out = base.home.run(block("old files in place"), shell)
+    return code == 0 and out.rstrip().endswith("old files in place"), out
+
+
+@pytest.fixture
+def gone_back(base):
+    """The new version applied, and the sources on the old one, with no apply of it yet."""
+    base.home.tool("chezmoi-overlay", "exit 0")
+    base.apply("new")
+    base.checkout("old")
+    base.home.put("dotfiles-before/list")
+    code, out = base.home.run(block("--bucket=entryState"))
+    need(code == 0 and out.strip() == "forgotten", "going back: the scripts were not forgotten")
+    base.home.put("ran")
+    base.home.put("post")
+    return base
+
+
+def old_apply(base, more=""):
+    return base.home.run("chezmoi apply --force" + more, "sh")
+
+
+def files(base):
+    return [base.home.read(".file"), base.home.read("zz_file")]
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+def test_an_aborted_apply_leaves_the_new_version_and_the_check_says_stop(gone_back, shell):
+    base = gone_back
+    base.apply("new")
+    base.checkout("old")
+    base.home.put("ran")
+    base.home.put("suites-fail")
+    for more in ("", " --keep-going"):
+        code, out = old_apply(base, more)
+        need(code != 0 and "Apply ABORTED" in out, "abort: the failing hook did not stop the apply")
+        need(files(base) == ["new", "new"] and not base.home.read("ran"), "abort: the apply wrote or ran something")
+    go, out = in_place(base, shell)
+    need(not go and ".file" in out and "zz_file" in out, "check: it did not name the files and say stop")
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+def test_after_a_good_apply_the_check_says_go(gone_back, shell):
+    code, _out = old_apply(gone_back)
+    need(code == 0 and files(gone_back) == ["old", "old"], "apply: it did not work")
+    go, out = in_place(gone_back, shell)
+    need(go, "check: a good apply did not pass")
+
+
+def test_a_failed_script_under_keep_going_passes_the_check_and_records_no_end(gone_back):
+    gone_back.home.put("broken-changed")
+    code, _out = old_apply(gone_back, " --keep-going")
+    need(code != 0 and files(gone_back) == ["old", "old"], "keep-going: the rest was not applied")
+    need(in_place(gone_back)[0], "check: a failed script turned it red")
+    need(not gone_back.home.read("post"), "keep-going: the post hook ran")
+    said = re.search(r"(?m)^9\. Check:.*$", section())
+    need(said and "`--keep-going`" in said.group(0) and "`incomplete`" in said.group(0),
+         "step 9: it does not say what apply-status shows then")
+
+
+def test_a_file_that_was_kept_passes_the_check_and_one_left_behind_does_not(gone_back):
+    gone_back.home.put("zz_file", "the user's own")
+    need(not in_place(gone_back)[0], "check: a kept file must not hide one that the apply did not reach")
+    code, _out = old_apply(gone_back, " ~/.file")
+    need(code == 0 and gone_back.home.read("zz_file") == "the user's own", "apply: the kept file was replaced")
+    need(in_place(gone_back)[0], "check: a kept file, or a script that has not run, turned it red")
+
+
+@pytest.mark.parametrize("layer", ["echo ' M .x'", "exit 1"])
+def test_the_check_says_stop_for_the_layer_too(gone_back, layer):
+    old_apply(gone_back)
+    gone_back.home.tool("chezmoi-overlay", layer)
+    need(not in_place(gone_back)[0], "check: a layer that is not in place, or cannot be read, passed")
+
+
+def test_with_no_private_layer_the_check_drops_the_word_and_still_checks(gone_back):
+    need("take `chezmoi-overlay` out of the check's first line" in section(), "check: nothing says what to do with no layer")
+    text = block("old files in place").replace("for c in chezmoi chezmoi-overlay; do", "for c in chezmoi; do")
+    (gone_back.home.tools / "chezmoi-overlay").unlink()
+    code, out = gone_back.home.run(text)
+    need(code != 0 and "old files in place" not in out, "check: with no layer, it passed before the apply")
+    old_apply(gone_back)
+    code, out = gone_back.home.run(text)
+    need(code == 0 and out.strip() == "old files in place", "check: with no layer, it did not pass")
+
+
+def test_the_guards_are_not_passed_with_keep_going_since_it_would_pass_them(gone_back):
+    gone_back.home.put(".local/share/chezmoi/run_before_preserve-claude-md.sh", "#!/bin/sh\nexit 1\n")
+    code, _out = old_apply(gone_back)
+    need(code != 0 and files(gone_back) == ["new", "new"], "guard: it did not stop the apply")
+    old_apply(gone_back, " --keep-going")
+    need(files(gone_back) == ["old", "old"], "guard: keep-going did not pass it, so this test shows nothing")
+    text = section()
+    do = text.find("do what the script says")
+    keep = text.find("`chezmoi apply --keep-going`")
+    need(-1 < do < keep, "guard: keep-going stands before doing what the script says")
+    need("never pass them with `--keep-going`" in text and "`preserve-claude-md`" in text
+         and "`check-required-brew-tools`" in text, "guard: nothing forbids keep-going for the two that stop on purpose")
+
+
+def test_after_an_aborted_apply_the_new_version_is_whole_again(gone_back):
+    gone_back.home.put("suites-fail")
+    old_apply(gone_back)
+    said = section()
+    need("Apply ABORTED, nothing was deployed" in said, "abort: the text does not name the message")
+    need(said.count("`git switch main` in both sources, then part 3 from step 3") == 1, "abort: no way to a whole state")
+    need("put the machine back on the new version, as above" in said, "check: a check that cannot pass gives no way on")
+    (gone_back.home.root / "suites-fail").unlink()
+    gone_back.checkout("new")
+    code, _out = old_apply(gone_back)
+    need(code == 0 and files(gone_back) == ["new", "new"], "abort: the new version did not come back")
+    need(in_place(gone_back)[0], "abort: the machine is not whole")
+
+
+def test_the_check_stands_right_before_step_5():
+    text = section()
+    places = [text.find(mark) for mark in ("chezmoi apply --force ~/.claude/standards", "Apply ABORTED",
+                                           "old files in place", "5. List what the old version manages")]
+    need(-1 not in places and places == sorted(places), "check: it stands at another place")
 
 
 @pytest.mark.parametrize("moved", [False, True])

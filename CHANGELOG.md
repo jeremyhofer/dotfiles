@@ -1398,7 +1398,7 @@ So the steps are:
    git -C ~/.local/share/chezmoi-overlay diff --name-only --no-renames --diff-filter=D OVERLAY_HEAD main -- '*run_onchange_*'
    ```
 
-   It prints nothing where they did. If it prints a script, that one may have moved. Run the block above again then. Put `c=chezmoi-overlay` in place of `c=chezmoi`.
+   It prints nothing where they did. If it prints a script, that one may have moved. Run the block that prints "forgotten" again then. Put `c=chezmoi-overlay` in place of `c=chezmoi`.
 
    Then:
 
@@ -1410,8 +1410,6 @@ So the steps are:
 
    The first command brings back 7 files that the new version had deleted: `SKILL.md` of the skill `kb-tier0-writes`, and in `~/.claude/standards` the files `autonomy.md`, `corrections.md`, `delegation.md`, `sessions.md`, `verification.md` and `working-style.md`. Without it, `chezmoi apply` stops at each of them and asks, as "has changed since chezmoi last wrote it". `--force` answers for every changed file that its command covers, so give it these two paths only. If it says "not managed", the old version is from before that folder: leave that path out, and run it again.
 
-   If a script fails and stops an apply, run that apply again with `--keep-going`, as in `chezmoi apply --keep-going`. It applies the rest, and reports the failure again. Go on, and report the script. Each apply from then on runs it again, until it works.
-
    If the second or third command asks about another file, leave the question open. If that file exists, copy it first, in a second terminal. Type its path from the home folder in place of the words in capitals, and keep the quotes:
 
    ```sh
@@ -1420,6 +1418,23 @@ So the steps are:
    ```
 
    Right: it prints "copied". Only then answer `overwrite`. If it doesn't, stop, and answer `quit`.
+
+   **If an apply stops with an error,** read all that it printed.
+
+   - **"Apply ABORTED, nothing was deployed":** the old base runs its tests before an apply, and they failed or couldn't start. That apply wrote no file, and `--keep-going` doesn't get past this. Do what the message names, and run the three commands again. If you can't, report it, and put the machine back on the new version: `git switch main` in both sources, then part 3 from step 3. Don't go on with these steps.
+   - **It names a script:** do what the script says, and run that apply again. `preserve-claude-md` and `check-required-brew-tools` stop on purpose: never pass them with `--keep-going`.
+   - **Another script still fails:** run that apply again with `--keep-going`, as in `chezmoi apply --keep-going`. It applies the rest, and reports the failure again. Report the script. Each apply from then on runs it again, until it works.
+
+   **Before step 5, see that the old files are in place.** Step 5 moves the new version's own files aside. Where there is no private layer, take `chezmoi-overlay` out of the check's first line. Right: it prints "old files in place".
+
+   ```sh
+   ( for c in chezmoi chezmoi-overlay; do
+       s=$("$c" status --exclude=scripts,externals) || exit 1
+       printf '%s\n' "$s" | grep '^ ' && exit 1
+     done; echo "old files in place" )
+   ```
+
+   If it doesn't, stop. Each line that starts with a space names a file that the apply didn't reach. Run that apply again, then this check. A file that you chose to keep isn't named. If you can't make it pass, don't run step 5. Report it, and put the machine back on the new version, as above.
 5. List what the old version manages, and move aside what only the new one had. Nothing is deleted: each file goes to `~/dotfiles-before/leftover-files`, under its own path. To undo it, move it back.
 
    ```sh
@@ -1447,7 +1462,7 @@ So the steps are:
    It replaces the files that `~/dotfiles-before/list` names. Those are the Claude settings, the agents, both configs, the fleet config and record, and the `kb` config. The user's own Homebrew lists are among them too. Each edit made to one of them since the save is lost, a granted permission included.
 7. Restart the Claude daemon, at the machine and not over SSH: `claude daemon stop --any`. Then open a new terminal.
 8. Start each seat. The old tool may refuse a handoff that the new one placed. It dates that file by its first commit. If it does, record the file again: `fleet-canonicals handoff <seat> --set <its handoff file>`.
-9. Check: one commit in a repository of the user's own, one session, and `apply-status`.
+9. Check: one commit in a repository of the user's own, one session, and `apply-status`. After a `--keep-going` that reported a failure, it says `incomplete` for the base.
 
 What stays, and does no harm: empty folders of the new version, the packages from the Brewfile, and the new tools' records under `~/.local/state`. The answers in `asks` stay there too, and the old version can't read them.
 
