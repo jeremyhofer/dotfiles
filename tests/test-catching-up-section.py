@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -543,6 +544,84 @@ def test_the_first_look_explains_a_layer_with_no_record():
          "look: the text does not say what a layer with no record means")
 
 
+def posts_of(text):
+    """The suites that run after an apply, by a map's TEXT: slow, and not critical."""
+    named = {kind: re.findall(r"test-(\S+)\.(?:py|sh)\b", " ".join(re.findall(r"(?m)^%s (.*)$" % kind, text)))
+             for kind in ("slow", "critical")}
+    return [name for name in named["slow"] if name not in named["critical"]]
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+def test_the_skip_line_names_every_suite_that_runs_after_an_apply(home, shell):
+    text = block("postApplySkip = [")
+    made_up = "# slow test-no.py\nslow test-a.py test-b-c.sh\nslow test-d.py\ncritical test-a.py\nenv test-d.py X\n"
+    real = (REPO / "tests/coverage.map").read_text()
+    for given, want in ((made_up, ["b-c", "d"]), (real, posts_of(real))):
+        home.put(".local/share/chezmoi/tests/coverage.map", given)
+        code, out = home.run(text, shell)
+        need(code == 0 and tomllib.loads("[data]\n" + out) == {"data": {"postApplySkip": want}}, "skip line: the wrong suites")
+    need(len(want) > 20, "skip line: the real map names too few suites to prove it")
+
+
+def by_hand(home, shell, mac=False, pre=0, back=0):
+    """The run by hand with stand-ins for both programs: (exit code, output, what each one was called with)."""
+    log = '"$HOME/log"'
+    home.put(".local/share/chezmoi/tests/pre-apply.sh", "echo pre $SUITE_DEADLINE_SECONDS $AWAKE >> %s\nexit %d\n" % (log, pre))
+    home.put(".local/share/chezmoi/tests/apply-suites.py", "")
+    home.tool("python3", "echo python3 $* $SUITE_DEADLINE_SECONDS $AWAKE >> %s\nexit %d" % (log, back))
+    # Only what the block starts by name: a Mac's own `caffeinate` must not be found where MAC is false.
+    path = home.root / "bin"
+    path.mkdir()
+    for name in ("sh", "sleep"):
+        (path / name).symlink_to(shutil.which(name))
+    if mac:
+        home.tool("caffeinate", '[ "$1" = -is ] && shift && AWAKE=awake exec "$@"')
+    text = "PATH=%s:%s\n" % (home.tools, path) + block("by_hand=") + '\nended=$?; echo "then $SUITE_DEADLINE_SECONDS"; exit $ended'
+    code, out = home.run(text, shell)
+    return code, out, (home.read("log") or "").splitlines()
+
+
+@pytest.mark.parametrize("shell", ["zsh", "sh", "bash"])
+@pytest.mark.parametrize("mac", [True, False])
+def test_the_run_by_hand_raises_the_limit_and_runs_go_back_too(home, shell, mac):
+    code, out, log = by_hand(home, shell, mac)
+    awake = " awake" if mac else ""
+    need(log == ["pre 7200" + awake, "python3 tests/apply-suites.py run suite-go-back 7200" + awake],
+         "by hand: not both programs with the limit, kept awake on a Mac")
+    need(code == 0 and out.splitlines() == ["both ended without a failure", "then 7200"],
+         "by hand: no last line, or the limit is gone for the next step")
+
+
+@pytest.mark.parametrize("failing", ["pre", "back"])
+def test_the_run_by_hand_says_nothing_good_after_a_failure(home, failing):
+    code, out, log = by_hand(home, "sh", **{failing: 1})
+    need(code != 0 and "without a failure" not in out and len(log) == (1 if failing == "pre" else 2),
+         "by hand: a failure is not the end")
+
+
+def test_the_words_that_the_run_by_hand_waits_for_are_the_programs_own():
+    runner = (REPO / "tests/apply-suites.py").read_text()
+    for words in ("Successfully ran target", "SKIPPED", "Apply ABORTED", 'if argv[:1] == ["run"]'):
+        need(words in runner, "by hand: the runner no longer has: " + words)
+    need("exceeded its deadline" in (REPO / "tools/nx/suites.js").read_text(), "by hand: the limit's words changed")
+
+
+def test_the_one_file_apply_has_both_switches_and_the_runner_checks_the_settings_first():
+    need("`DOTFILES_SKIP_PRE_APPLY=1 DOTFILES_SKIP_POST_APPLY=1 chezmoi apply ~/.claude/settings.json`" in section(),
+         "step 8: a switch is missing")
+    post = (REPO / "tests/apply-suites.py").read_text().split('if argv == ["post"]:\n', 1)[1].split("if argv", 1)[0]
+    need(post.split() == "merged = check_layer_settings() return post_detach() or merged".split(),
+         "step 8: the settings check may no longer run with the switches")
+
+
+def test_each_suite_that_a_command_names_is_there():
+    named = set(re.findall(r"apply-suites\.py run ((?:suite-[\w-]+ ?)+)", section()))
+    names = {name for part in named for name in part.split()} - {"suite-NAME"}
+    need(names == {"suite-go-back", "suite-mise-installed", "suite-mise-strict"}, "names: other suites than the steps need")
+    for name in names:
+        need(list((REPO / "tests").glob("test-" + name[len("suite-"):] + ".*")), "names: no such suite: " + name)
+
+
 def going_back():
     return section().split("\n#### Going back\n", 1)[1]
 
@@ -552,7 +631,10 @@ def test_going_back_is_one_command_from_the_saved_copy():
     need(re.findall(r"(?ms)^ *```sh\n(.*?)^ *```", text)[0].strip() == "python3 ~/dotfiles-before/go-back",
          "going back: the first block is not the one command")
     before, again = text.split("\nTo try again on another day", 1)
-    need(len(re.findall(r"(?m)^ *```sh$", before)) == 2, "going back: more blocks than the command and the late copy")
+    need(len(re.findall(r"(?m)^ *```sh$", before)) == 3, "going back: more blocks than the command, with switches, and the late copy")
+    need(block("DOTFILES_SKIP_POST_APPLY=1 python3", text).strip()
+         == "DOTFILES_SKIP_PRE_APPLY=1 DOTFILES_SKIP_POST_APPLY=1 python3 ~/dotfiles-before/go-back",
+         "going back: a switch is missing where the old tests take too long")
     need(len(re.findall(r"(?m)^ *```sh$", again)) == 3, "going back: a second try has not its three blocks")
     need("cp -p ~/.local/share/chezmoi/setup/go-back ~/dotfiles-before/" in text,
          "going back: nothing for a save that ran before there was a program")

@@ -52,6 +52,14 @@ entry that names another entry "below" can mean one in an archive.
 
 Entries are newest first.
 
+## 2026-12-30 (catching up where program starts are slow: the tests run by hand before the apply; nothing to do)
+
+- Each test program is killed after 900 s, and the apply is then refused. On a machine where each program start is slow,
+  a new try meets the same limit. The section "Catching up from 2026-12-14 in one pass" now has a run by hand in part 3,
+  step 6, with a higher limit. The apply of step 7 takes its stored passes.
+- Step 3 has a block that prints `postApplySkip` with every test that runs after an apply. The one-file apply of step 8
+  and, on such a machine, `go-back` run with both skip switches. Step 9 runs the two mise suites once more.
+
 ## 2026-12-30 (going back after an update is a program, `setup/go-back`; nothing to do)
 
 - The section "Catching up from 2026-12-14 in one pass" had the way back as blocks to paste. A pasted block goes on
@@ -1291,6 +1299,15 @@ The user runs each command, in a terminal and not in a session. The session give
 1. Park or close every other session. An apply replaces tools that they use.
 2. Pull the base once more: `git -C ~/.local/share/chezmoi pull --ff-only`. If it brings a new changelog entry marked ACTION, read that first.
 3. Make both configs again: `chezmoi init`, then `chezmoi-overlay init`. Put the `startFile*` values, and `claudeHooks = false` where only managed hooks run, under `[data]` in `~/.config/chezmoi/chezmoi.toml`. Then run `chezmoi init` once more. Right: the file keeps the values.
+
+   **Only where program starts are slow on this machine:** `postApplySkip` names the tests that no longer run after an apply. Only the user decides this. A test on that list doesn't run on this machine at all, unless `nightlyAudit` is on. A fault that only this machine has in one of those tools then shows in daily use. This block prints the line with every such test of the pulled version. Paste it under `[data]` in place of the line `postApplySkip`, before that last `chezmoi init`. A later version can bring a new test, which runs until it is added.
+
+   ```sh
+   awk '$1 == "slow" { for (i = 2; i <= NF; i++) s[++c] = $i }
+     $1 == "critical" { for (i = 2; i <= NF; i++) k[$i] = 1 }
+     END { for (i = 1; i <= c; i++) if (!(s[i] in k)) { n = s[i]; sub(/^test-/, "", n); sub(/\.(py|sh)$/, "", n); l = l d "\"" n "\""; d = ", " }
+       print "    postApplySkip = [" l "]" }' ~/.local/share/chezmoi/tests/coverage.map
+   ```
 4. On a Mac, `brew bundle --file ~/.local/share/chezmoi/home/dot_homebrew/Brewfile`. That is the pulled list. Right: it ends with "complete". Then open a new terminal.
 
    **Only where `/usr/bin/python3 --version` is older than 3.11** (part 1, heading 10): install mise's Python 3.15 now, before the apply. Without it, the new tools that read TOML refuse to run after the apply (2026-12-25, "nine tools start with the system's Python"). Right: the last line is the path of that Python. If `ls` finds nothing, as where `mise` is missing, stop and report it.
@@ -1321,7 +1338,28 @@ The user runs each command, in a terminal and not in a session. The session give
    Right: it ends with "exit 0". The four checks print `MISSING`, not `CONFLICT`. Mend each `MISSING`, `PLACEHOLDER` and `CONFLICT` line in the private layer before the apply.
 
    Both commands read the deployed `~/Devel/mani.yaml`, which only step 8 replaces. Where the layer deploys that record, some findings may stand until step 8. These are `[…]` lines of the first command. They are also `MISSING manifest:` lines of the doctor, which then ends with "exit 1".
-7. First compare the four downloads that the apply pins (2026-12-28, "an apply installs no third-party archive that differs from its pin"). This needs GitHub. It downloads into a new folder, and changes nothing in the home folder:
+   **Only where program starts are slow on this machine: run the tests by hand now.** Each test program is killed after 900 s, and the apply is then refused, at each new try too. This run raises that limit to 7200 s, and stores each pass for step 7. It changes no deployed file. The user pastes it in a terminal and not in a session, since a pass from a session doesn't count for step 7. A laptop needs mains power and an open lid.
+
+   ```sh
+   export SUITE_DEADLINE_SECONDS=7200
+   by_hand='cd ~/.local/share/chezmoi && sh tests/pre-apply.sh && python3 tests/apply-suites.py run suite-go-back && echo "both ended without a failure"'
+   if command -v caffeinate >/dev/null; then caffeinate -is sh -c "$by_hand"; else sh -c "$by_hand"; fi
+   ```
+
+   - Right: a line has "Successfully ran target test for" and the number of test programs, and the last line is "both ended without a failure". Where some passes were stored before, the first line also says how many came from the cache.
+   - **"SKIPPED" is not right,** though the run then goes on. No test before the apply ran. The line names the cause, such as a missing tool. Mend it, and paste the block again.
+   - Until step 7 is done, leave the commit and the tools as they are: no pull, no `brew` and no `mise install`. Else the tests run again.
+   - After a stop, paste the same block. It goes on with the tests that have no stored pass.
+   - If a test fails, the output says "apply ABORTED", though no apply ran. An alert hook, where there is one, sends the same words. It names each failed test, and the file with the reason. Run each one alone, in the same terminal, with its own name in place of `suite-NAME`. The run stopped before `suite-go-back`, so run that one alone too:
+
+     ```sh
+     (cd ~/.local/share/chezmoi && python3 tests/apply-suites.py run suite-NAME)
+     ```
+
+     If each one passes alone, or only "exceeded its deadline" stopped it, step 7's apply is `DOTFILES_SKIP_PRE_APPLY=1 chezmoi apply`. That starts no test before the apply. If one fails for another reason, stop here and report its name. The old version still runs.
+7. After a run by hand, do this step in the same terminal, since the higher limit holds only there. In a new one, run `export SUITE_DEADLINE_SECONDS=7200` first.
+
+   First compare the four downloads that the apply pins (2026-12-28, "an apply installs no third-party archive that differs from its pin"). This needs GitHub. It downloads into a new folder, and changes nothing in the home folder:
 
    ```sh
    chezmoi status --cache "$(mktemp -d)" ~/.oh-my-zsh ~/.oh-my-zsh/custom/plugins/nx-completion \
@@ -1330,9 +1368,15 @@ The user runs each command, in a terminal and not in a session. The session give
 
    No output means that nothing differs. A line that starts ` M` is unchanged since chezmoi wrote it, and the apply updates it. Expect such lines here. ` A` is new, and ` D` is a file that the apply removes. `MM` and `DA` were changed or deleted since chezmoi wrote them: look at those, and at each ` D`. Copy what is the user's own into `~/dotfiles-before`.
 
-   Then `chezmoi diff`, then `chezmoi apply`. In the diff, look for a file of the user's own that would be replaced. If there is one, here or in step 8's diff, copy it into `~/dotfiles-before` before the apply. Right: `apply-status` says `deployed` for `base`. The suites run after that, and `apply-status` says `post-pass` once they have passed. If the apply stops with "SHA256 mismatch", or with `file exists` or `permission denied` on a path in `~/.cache/chezmoi`, no target was changed. Report it first. Then run `mv ~/.cache/chezmoi ~/.cache/chezmoi-refused-$(date +%s)`, and the same apply. If it fails again, stop.
-8. `chezmoi-overlay diff`, then `chezmoi-overlay apply`. Right: `deployed` for `overlay`. Then run `chezmoi apply ~/.claude/settings.json`, and read what it says. Right: it ends with exit 0. Then run `fleet-decl --check` again, where there is a fleet record. Right: it says "record is clean".
+   Then `chezmoi diff`, then `chezmoi apply`. In the diff, look for a file of the user's own that would be replaced. If there is one, here or in step 8's diff, copy it into `~/dotfiles-before` before the apply. Right: `apply-status` says `deployed` for `base`. The other suites run after that, and `apply-status` says `post-pass` once they have passed. Where `postApplySkip` names them all, `post-pass` comes too, and means only that no suite was left to run. If the apply stops with "SHA256 mismatch", or with `file exists` or `permission denied` on a path in `~/.cache/chezmoi`, no target was changed. Report it first. Then run `mv ~/.cache/chezmoi ~/.cache/chezmoi-refused-$(date +%s)`, and the same apply. If it fails again, stop.
+8. `chezmoi-overlay diff`, then `chezmoi-overlay apply`. Right: `deployed` for `overlay`. Then run `DOTFILES_SKIP_PRE_APPLY=1 DOTFILES_SKIP_POST_APPLY=1 chezmoi apply ~/.claude/settings.json`, and read what it says. The switches leave out the tests, which step 7 dealt with for the same commit. The check of the live Claude settings still runs. Right: it ends with exit 0. Then run `fleet-decl --check` again, where there is a fleet record. Right: it says "record is clean".
 9. `sh ~/.local/share/chezmoi/setup/overlay-doctor`. Right: exit 0, with no `MISSING`, `PLACEHOLDER` or `CONFLICT` line. Where a folder is kept out, this is the first run of the four checks. For a finding, mend it in the layer, commit to its `main`, and repeat steps 8 and 9.
+
+   Then run the two tests that read what is deployed. Right: "Successfully ran target test for 2 projects".
+
+   ```sh
+   (cd ~/.local/share/chezmoi && python3 tests/apply-suites.py run suite-mise-installed suite-mise-strict)
+   ```
 10. Only where a project uses `pre-commit`: the rebuild of its hook folder, in the order of the entry of 2026-12-22. It downloads about 0.6 GB. **Skip it where part 1, step 4 showed `allowManagedPermissionRulesOnly` true.** The base's deny rules don't count there, so the tool would report a protection that isn't there. The rebuild needs every session closed, the one that guides these steps too. The user then does step 11 alone.
 11. Restart the Claude daemon, at the machine and not over SSH: `claude daemon stop --any`. Then start a session in `~/.local/share/chezmoi`, and paste:
 
@@ -1373,6 +1417,14 @@ So the steps are:
    ```sh
    python3 ~/dotfiles-before/go-back
    ```
+
+   **Only where program starts are slow on this machine,** run it with both switches. A broken machine then doesn't wait for the old version's tests:
+
+   ```sh
+   DOTFILES_SKIP_PRE_APPLY=1 DOTFILES_SKIP_POST_APPLY=1 python3 ~/dotfiles-before/go-back
+   ```
+
+   Without them, the old version's tests run first, and a failed one stops the program. The way back is rehearsed with both switches only.
 
    If the file isn't there, the save ran before the base had it. The base's checkout must still be on the new version. Copy the file, and run it:
 
