@@ -183,7 +183,7 @@ def test_the_first_look_names_what_the_newer_entries_ask_about(home):
     for skipped in (".claude", "node_modules"):
         for name in (".chezmoiexternal.toml", "hook", "trust", "both"):
             home.put("layer src/%s/%s" % (skipped, name),
-                     'hook-launcher /y\nexec "$py" "$tool"\nchezmoi-overlay apply\n')
+                     'hook-launcher /y\nexec "$py" "$tool"\nchezmoi-overlay apply\nbrew bundle --file Brewfile\n')
     _code, out = home.run(text)
     for n in (11, 12, 14, 16):
         need("/.claude/" not in under(out, n) and "/node_modules/" not in under(out, n),
@@ -198,7 +198,7 @@ def test_the_first_look_names_what_the_newer_entries_ask_about(home):
     need(sorted(under(out, 18).split("\n")[:-1]) == ["home/a b", "home/new", "home/old.log"],
          "look: the wrong files that would land by mistake")
     need(under(out, 19).split("\n")[:2] == ["~/.homebrew/Brewfile", "~/.Brewfile"], "look: Homebrew's own lists are missing")
-    need("layer src/bin/brews" in under(out, 20) and "/.claude/" not in under(out, 20), "look: the wrong old places")
+    need(re.findall(r"layer src/([^:]*):", under(out, 20)) == ["bin/brews"], "look: the wrong old places")
     need(under(out, 21).split("\n")[0] == "2", "look: the layer's record was not counted")
     need("/.git/" not in under(out, 11), "look: Git's own folder was searched")
     need(under(out, 17).split("\n")[:2] == ["~/.npmrc (npm)", "~/A b/ (Spaced)"], "look: the wrong login places")

@@ -150,6 +150,14 @@ def test_the_copy_holds_only_what_the_calling_suite_declares(checkout, monkeypat
     assert got == {"tracked.txt", "dir/deep.txt"}
 
 
+def test_a_copy_without_the_checkouts_chezmoiroot_is_refused(checkout, tmp_path):
+    """chezmoi would read the copy's top, and the suite would pass on the wrong tree."""
+    (checkout / ".chezmoiroot").write_text("home\n")
+    with pytest.raises(RuntimeError, match="no .chezmoiroot"):
+        source_copy.copy_source(checkout, tmp_path / "without", ["a"])
+    assert (source_copy.copy_source(checkout, tmp_path / "with", ["a", ".chezmoiroot"]) / ".chezmoiroot").is_file()
+
+
 @pytest.mark.parametrize("glob, names", [
     ("*.txt", {"tracked.txt", "untracked.txt"}),        # `*` does not cross `/`
     ("**", {".gitignore", "tracked.txt", "dir/deep.txt", "link", "untracked.txt"}),

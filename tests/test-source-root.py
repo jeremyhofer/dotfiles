@@ -12,6 +12,8 @@
 * The scripts that would run are, for each switch, those of the time before the files moved into the
   folder. .chezmoiignore names a script by its place, so a line that misses it switches the script on
   without a word.
+* Git ignores below the folder what it ignored beside the same files before, and no list at the top names an
+  old place.
 * The Brewfile lands on macOS only, with the bytes of the checkout's copy.
 * The generated configuration names the apply hooks at the checkout's top, and a failing one stops the
   apply.
@@ -618,6 +620,48 @@ def test_each_exclusion_of_the_spelling_check_names_a_tracked_file():
              if x.startswith("exclude:")]
     tracked = listed(ROOT)
     assert lines and not [x for x in lines if not any(p.startswith(x) for p in tracked)]
+
+
+# Made-up files that Git ignored beside a file to deploy before the files moved, each by a line of its own.
+MADE = {"__pycache__/": "private_dot_local/bin/__pycache__/x.pyc", "node_modules/": "dot_claude/skills/x/node_modules/y",
+        ".nx/": "dot_config/x/.nx/y", ".pytest_cache/": ".pytest_cache/x", ".worktrees/": ".worktrees/x"}
+
+
+@pytest.mark.parametrize("line", MADE)
+def test_what_git_ignored_before_the_move_it_ignores_below_the_source_folder(tmp_path, line):
+    git(tmp_path, "init", "-q")
+    shutil.copy(ROOT / ".gitignore", tmp_path)
+    asked = subprocess.run(["git", "-C", str(tmp_path), "check-ignore", "-v", source_path(MADE[line])],
+                           capture_output=True, text=True)
+    assert asked.stdout.split(":", 2)[-1].split("\t")[0] == line, asked.stdout or "not ignored"
+
+
+def test_every_line_that_reaches_any_folder_is_asked():
+    lines = [x for x in (ROOT / ".gitignore").read_text().splitlines() if x and not x.startswith("#")]
+    assert lines and {x for x in lines if "/" not in x.rstrip("/")} == set(MADE)
+
+
+def test_git_ignores_no_tracked_file():
+    held = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-ci", "--exclude-standard"],
+                          capture_output=True, text=True, check=True).stdout
+    assert not held, f"a new file beside these would be left out of a commit: {held}"
+
+
+def old_places(text):
+    """The entries of the source folder that TEXT names without the folder before them."""
+    names = "|".join(map(re.escape, ENTRIES))
+    return re.findall(rf"(?<![\w.-])(?<!{SOURCE_DIR}/)(?:{names}|run_\w+)(?![\w.-])", re.sub(r"(?m)^#.*", "", text))
+
+
+@pytest.mark.parametrize("name", [".gitignore", ".codespellrc", ".us-spelling-lint", ".githooks/pre-commit", ".githooks/pre-push"])
+def test_no_list_at_the_top_names_an_old_place(name):
+    assert (text := (ROOT / name).read_text()) and old_places(text) == []
+
+
+@pytest.mark.parametrize("line, wrong", [("/dot_ssh/x", True), ("skip = dot_tmux.conf,x", True), ("sh private_dot_local/bin/x", True),
+                                         (f"exclude: {SOURCE_DIR}/dot_tmux.conf", False), ("x/", False)])
+def test_an_old_place_in_a_list_is_found(line, wrong):
+    assert bool(old_places(line)) == wrong
 
 
 if __name__ == "__main__":

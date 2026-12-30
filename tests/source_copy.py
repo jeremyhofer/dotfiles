@@ -120,6 +120,9 @@ def copy_source(root, dest, globs=None):
             if placeholder(root, rel) or not os.path.lexists(src):
                 continue
             raise
+    if (root / ".chezmoiroot").is_file() and not (dest / ".chezmoiroot").is_file():
+        raise RuntimeError(f"the copy of {root} has no .chezmoiroot, so chezmoi would read another folder of it: "
+                           "tests/coverage.map names that file as core")
     return dest
 
 
