@@ -12,7 +12,7 @@ Run: python3 tests/apply-suites.py run suite-sandbox-lock
 
 What is held:
 
-* The lock is DATA: one path per line in .chezmoitemplates/sandbox-lock.linux (an empty .darwin twin),
+* The lock is DATA: one path per line in home/.chezmoitemplates/sandbox-lock.linux (an empty .darwin twin),
   rendered into sandbox.filesystem.denyRead of ~/.claude/settings.json by the merge script with the
   user id taken from the machine. No code names a place, so a later part adds a line and no code. A
   domain's own denyRead joins the base's entries, each once, base first. On macOS nothing renders.

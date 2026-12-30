@@ -195,7 +195,7 @@ system share well above a machine's usual is the mark of a cost per process laun
 
 THE LEDGER. Every step below also appends a line to the machine's apply ledger,
 ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/apply.log, through the SOURCE copy of the
-apply-status tool (private_dot_local/bin/executable_apply-status, run with this Python: the first
+apply-status tool (home/private_dot_local/bin/executable_apply-status, run with this Python: the first
 apply that ships the tool has no installed copy), so a session that cannot watch the terminal can
 read what happened. The tool owns the line format and the event names. The lines are written with
 the tool's --hook flag, which reads chezmoi's own CHEZMOI and CHEZMOI_ARGS: a dry run
@@ -297,7 +297,7 @@ first. It then runs that clone's own copy of this script as `audit`: install wha
 names (`npm ci`), seed uv's cache, then two steps, both run even when the first fails:
   1. every suite uncached (`nx run-many -t test --skip-nx-cache`) with RUN_MUTANTS=1, so the suites
      that ship mutant tests run them;
-  2. verify-task-io (this tree's copy, private_dot_local/bin/executable_verify-task-io) over every
+  2. verify-task-io (this tree's copy, home/private_dot_local/bin/executable_verify-task-io) over every
      cached suite, without RUN_MUTANTS (the mutant tests read the tool their suite already
      declares): each suite run alone under an inotify watch, and every file it reads or writes that
      its declared inputs do not cover reported, so a suite that reads a file coverage.map does not
@@ -330,7 +330,7 @@ CI system: what counts as busy is the private layer's.
 What it tests is the commit as applied, which no session, worktree or landing touches. It blocks nothing.
 WHAT STARTS IT. The timer and the LaunchAgent start an INSTALLED copy of this script,
 ~/.local/libexec/dotfiles/apply-suites.py, which `chezmoi apply` writes from this file
-(private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl) and which sits outside the
+(home/private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl) and which sits outside the
 checkout, where a session writes freely. The unit names the checkout to clone in
 DOTFILES_NIGHTLY_SOURCE (the chezmoi source directory); `nightly` clones the commit last applied from it
 and runs the CLONE's `audit`, so the suites and the audit run as applied. The installed copy reads the

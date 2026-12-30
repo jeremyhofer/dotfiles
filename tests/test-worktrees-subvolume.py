@@ -22,7 +22,7 @@ What is held, on a real btrfs filesystem:
 * a symbolic link, a linked worktree's root (.git is a file) and a path that is no clone: untouched;
 * `btrfs` not on PATH: exit 1, a warning naming btrfs-progs, and nothing left behind (not even the
   .claude it made);
-* through worktrunk: the shipped worktrunk config (dot_config/worktrunk/base.toml.tmpl, rendered with
+* through worktrunk: the shipped worktrunk config (home/dot_config/worktrunk/base.toml.tmpl, rendered with
   .claude/worktrees chosen) and real `wt switch --create` leave the new worktree inside a subvolume,
   so its hook runs before the worktree's directory exists. Needs wt and chezmoi; a skip without.
 
@@ -239,7 +239,7 @@ def test_without_btrfs_on_path_an_empty_directory_is_put_back(bt, tmp_path):
 # ---- through worktrunk, with the shipped config ---------------------------------------------------
 
 def render_worktrunk_config(dest, claude_worktrees):
-    """dot_config/worktrunk/base.toml.tmpl rendered against a scratch chezmoi config, never the
+    """home/dot_config/worktrunk/base.toml.tmpl rendered against a scratch chezmoi config, never the
     machine's, with the per-machine flag that chooses .claude/worktrees set as asked."""
     cfg = dest.parent / "chezmoi.toml"
     cfg.write_text('sourceDir = "%s"\n[data]\nclaudeWorktrees = %s\n' % (chezmoi_source(ROOT, __file__), "true" if claude_worktrees else "false"))

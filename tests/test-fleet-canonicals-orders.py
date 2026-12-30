@@ -4,7 +4,7 @@
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
 """Tests for an order: the message a `request up`, `request refresh` or `request resume` carries into
-the prompt of the session the runner starts (private_dot_local/bin/executable_fleet-canonicals-queue
+the prompt of the session the runner starts (home/private_dot_local/bin/executable_fleet-canonicals-queue
 and executable_fleet-canonicals).
 
 Run: python3 tests/apply-suites.py run suite-fleet-canonicals-orders

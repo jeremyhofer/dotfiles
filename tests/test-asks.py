@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
-"""Tests for `asks`, the questions seats put to Jeremy and his answers (private_dot_local/bin/executable_asks),
+"""Tests for `asks`, the questions seats put to Jeremy and his answers (home/private_dot_local/bin/executable_asks),
 and the launcher's showing of an answer to a starting seat (executable_fleet-canonicals).
 
 Run: python3 tests/apply-suites.py run test-asks.py

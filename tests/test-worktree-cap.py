@@ -8,7 +8,7 @@
 Run: python3 tests/apply-suites.py run suite-worktree-cap
  or: uv run --script tests/test-worktree-cap.py
 
-Every case drives the REAL worktrunk with the SHIPPED worktrunk config (dot_config/worktrunk/
+Every case drives the REAL worktrunk with the SHIPPED worktrunk config (home/dot_config/worktrunk/
 base.toml.tmpl, rendered by chezmoi) against a throwaway repository, so the hook's wiring is held
 with the tool. Needs wt and chezmoi; a skip without.
 

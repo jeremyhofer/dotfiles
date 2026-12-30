@@ -231,7 +231,7 @@ c2="$tmp/c2"; mkdir -p "$c2"
 [ ! -e "$c2/box/listed/build" ] && ok "an ignored file it does not list stays behind" || bad "unlisted not copied" "$(ls -A "$c2/box/listed")"
 
 # 2e. THE FLAG, RENDERED. claudeWorktrees reaches worktrunk through one chezmoi partial
-# (.chezmoitemplates/worktrunk.worktree-dir); base.toml.tmpl's standard-clone default, the one-line
+# (home/.chezmoitemplates/worktrunk.worktree-dir); base.toml.tmpl's standard-clone default, the one-line
 # worktree-dir file that wt-config-gen and fleet-repo read, and the regeneration trigger all render
 # it. Each rendering is checked against both values of the flag, and against a config written before
 # the flag existed, which must read as off.

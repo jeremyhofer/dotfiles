@@ -3,8 +3,8 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""Tests for the start file, .chezmoitemplates/claude-start-file.md: the numbered rules every Claude Code
-session loads, and the startFile* chezmoi data that fills and switches its lines. dot_claude/CLAUDE.md.tmpl,
+"""Tests for the start file, home/.chezmoitemplates/claude-start-file.md: the numbered rules every Claude Code
+session loads, and the startFile* chezmoi data that fills and switches its lines. home/dot_claude/CLAUDE.md.tmpl,
 the source of ~/.claude/CLAUDE.md, includes it and nothing else.
 
 Run: python3 tests/apply-suites.py run suite-start-file

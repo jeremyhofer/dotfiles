@@ -1,7 +1,7 @@
 #!/bin/sh
 # test-wt-fetch-base.sh -- a worktree created by worktrunk starts from a freshly fetched base.
 #
-# Drives the REAL worktrunk with the SHIPPED worktrunk config (dot_config/worktrunk/base.toml.tmpl,
+# Drives the REAL worktrunk with the SHIPPED worktrunk config (home/dot_config/worktrunk/base.toml.tmpl,
 # rendered by chezmoi with the default data, as a machine that has not set claudeWorktrees has it), so the
 # hook wiring is tested along with the script: a fixture repository whose local branches and
 # remote-tracking refs are stale, a "forge" remote and a "mirror" fallback that have both moved on,

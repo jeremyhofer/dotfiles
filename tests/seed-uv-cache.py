@@ -5,7 +5,7 @@
 
 The gates run uv offline (tests/apply-suites.py gives Nx UV_OFFLINE=1), so a script's pinned
 packages must already be in uv's cache. This is the one step that reaches a registry. For each file
-under tests/ and private_dot_local/bin/ whose first line is a `uv run --script` shebang it runs
+under tests/ and home/private_dot_local/bin/ whose first line is a `uv run --script` shebang it runs
 `uv sync --offline --script <file>`, which resolves the file's inline dependencies from the cache and
 installs them into the script environment `uv run --script` then reuses, without running the script.
 Only where that fails, since the cache lacks a package, does it run `uv sync --script <file>` with

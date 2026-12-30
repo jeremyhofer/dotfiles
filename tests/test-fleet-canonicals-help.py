@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
-"""Tests for the help text of `fleet-canonicals` (private_dot_local/bin/executable_fleet-canonicals): the
+"""Tests for the help text of `fleet-canonicals` (home/private_dot_local/bin/executable_fleet-canonicals): the
 forms that print it on stdout, and an unknown word that prints it on stderr and exits 2.
 
 Run: python3 tests/apply-suites.py run test-fleet-canonicals-help.py

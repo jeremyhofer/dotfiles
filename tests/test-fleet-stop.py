@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
-"""Tests for `fleet-stop`, the record of stops and holds (private_dot_local/bin/executable_fleet-stop).
+"""Tests for `fleet-stop`, the record of stops and holds (home/private_dot_local/bin/executable_fleet-stop).
 
 Run: python3 tests/apply-suites.py run suite-fleet-stop
  or: uv run --script tests/test-fleet-stop.py [-k <pattern>]

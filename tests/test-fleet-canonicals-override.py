@@ -4,7 +4,7 @@
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
 """Tests for a launch override: `request up|refresh <name> --model <tier> --effort <level> --compact-window <tokens>`
-changes ONE launch (private_dot_local/bin/executable_fleet-canonicals-queue and executable_fleet-canonicals).
+changes ONE launch (home/private_dot_local/bin/executable_fleet-canonicals-queue and executable_fleet-canonicals).
 
 Run: python3 tests/apply-suites.py run suite-fleet-canonicals-override
  or: uv run --script tests/test-fleet-canonicals-override.py [-k <pattern>]

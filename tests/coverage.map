@@ -225,7 +225,7 @@ test-mise-installed.py tests/test-mise-installed.py home/dot_config/mise/conf.d/
 # runs its probes through the suite above's scratch world.
 test-mise-strict.py    tests/test-mise-installed.py home/dot_config/mise/conf.d/30-strict.toml
 
-# --- tools: private_dot_local/bin --------------------------------------------------------------
+# --- tools: home/private_dot_local/bin --------------------------------------------------------------
 test-adr-lint.sh                    home/private_dot_local/bin/executable_adr-lint
 test-alert-digest.sh                home/private_dot_local/bin/executable_alert-digest
 test-bing-webmaster.py              home/private_dot_local/bin/executable_bing-webmaster

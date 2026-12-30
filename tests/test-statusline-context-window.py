@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""Tests for the status line's per-session context-window recording (dot_claude/statusline-command.sh).
+"""Tests for the status line's per-session context-window recording (home/dot_claude/statusline-command.sh).
 
 Run: python3 tests/apply-suites.py run suite-statusline-context-window
  or: uv run --script tests/test-statusline-context-window.py [-k <pattern>]

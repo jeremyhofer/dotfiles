@@ -5,7 +5,7 @@
 # replace wholesale, retired hooks named by the fragment are stripped, and every failure (no jq, a
 # broken fragment, unparseable input) changes as little as possible rather than writing something
 # broken. The script is a chezmoi template (it reads the base's sandbox grants from
-# .chezmoidata/sandbox-grants.toml), so each case runs a copy rendered by chezmoi: from this
+# home/.chezmoidata/sandbox-grants.toml), so each case runs a copy rendered by chezmoi: from this
 # repository's source, or from a small source tree with planted grant rows.
 set -u
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
@@ -53,7 +53,7 @@ printf '%s' "$out" | jq -e . >/dev/null 2>&1 || { echo "FAIL: empty input must y
 [ "$(val "$out" '.statusLine.type')" = "command" ] || { echo "FAIL: base must declare the status line"; fail=1; }
 [ "$(val "$out" '.editorMode')" = "vim" ] || { echo "FAIL: base default editorMode missing"; fail=1; }
 [ "$(val "$out" '.awaySummaryEnabled')" = "false" ] || { echo "FAIL: base must turn the away recap off"; fail=1; }
-# The base declares its own tools' sandbox grants (.chezmoidata/sandbox-grants.toml) and the places
+# The base declares its own tools' sandbox grants (home/.chezmoidata/sandbox-grants.toml) and the places
 # the sandbox lock hides (.chezmoitemplates/sandbox-lock.*; tests/test-sandbox-lock.py), never the
 # sandbox's policy: whether it is on is the domain's.
 [ "$(val "$out" '.sandbox | del(.filesystem.allowWrite, .filesystem.denyRead, .excludedCommands) | del(.filesystem | select(. == {})) | tojson')" = "{}" ] \

@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
-"""Tests for `sandbox-route-scan` (private_dot_local/bin/executable_sandbox-route-scan): the read-only scan
+"""Tests for `sandbox-route-scan` (home/private_dot_local/bin/executable_sandbox-route-scan): the read-only scan
 for two routes out of a sandbox, a symlink in a folder the sandbox may write and a git config key that names
 a command.
 

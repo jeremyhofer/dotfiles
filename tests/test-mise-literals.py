@@ -8,7 +8,7 @@ this and not that suite:
 
 * The shim directory and the key file name are each written once in the source: no template carries
   either literal.
-* The root .chezmoiignore is the source's only ignore file. test-mise-path.py gives chezmoi the files
+* home/.chezmoiignore is the source's only ignore file. test-mise-path.py gives chezmoi the files
   it declares and no others; a second ignore file would decide what deploys without reaching it.
 
 Run: python3 tests/apply-suites.py run mise-literals

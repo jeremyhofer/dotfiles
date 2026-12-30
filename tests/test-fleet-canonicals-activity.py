@@ -5,7 +5,7 @@
 # ///
 """Tests for a seat's activity (working, tasks, blocked, idle, unknown): what the session snapshot
 records of it, what `status` shows, what `fleet-wait` says of it, and what a `down` or `refresh` run from
-a terminal says of a seat whose own subagent or background command still runs (private_dot_local/bin/executable_fleet-canonicals-queue and
+a terminal says of a seat whose own subagent or background command still runs (home/private_dot_local/bin/executable_fleet-canonicals-queue and
 executable_fleet-canonicals).
 
 Run: python3 tests/apply-suites.py run test-fleet-canonicals-activity.py

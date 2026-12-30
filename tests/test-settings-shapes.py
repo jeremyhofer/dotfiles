@@ -9,7 +9,7 @@ anything behind.
 Run: python3 tests/apply-suites.py run suite-settings-shapes
  or: uv run --script tests/test-settings-shapes.py [-k <pattern>]
 
-chezmoi only renders dot_claude/modify_settings.json.tmpl, once. Each case then runs the merge script
+chezmoi only renders home/dot_claude/modify_settings.json.tmpl, once. Each case then runs the merge script
 and the check after an apply (`apply-suites.py settings`) in a scratch HOME.
 
 KEYS is the one table of what the merge reads from a fragment. From it each wrong shape is generated:

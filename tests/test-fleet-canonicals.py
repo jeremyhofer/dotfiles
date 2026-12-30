@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
-"""Tests for `fleet-canonicals` (private_dot_local/bin/executable_fleet-canonicals, a Python entry point): the roster
+"""Tests for `fleet-canonicals` (home/private_dot_local/bin/executable_fleet-canonicals, a Python entry point): the roster
 and status verbs, dedupe, the handoff pointer and the freshness gate, `up`, `down`, `refresh`,
 `resume`, `clean`, `init`, the per-launch temp roots, the launch environment, and the autostart
 setting. The request queue is tests/test-fleet-canonicals-requests.py's.
@@ -50,7 +50,7 @@ HERMETIC
 * No case waits on a clock: a real wait is only the tool's own `sleep 1` while a signaled test
   process is still exiting.
 
-THE TOOL UNDER TEST is private_dot_local/bin/executable_fleet-canonicals. FLEET_CANONICALS_TOOL
+THE TOOL UNDER TEST is home/private_dot_local/bin/executable_fleet-canonicals. FLEET_CANONICALS_TOOL
 points the suite at a modified COPY of it (a mutant: one defect planted on purpose, to see a case
 fail); a copy must sit beside copies of the queue script it runs, which the tool finds by its own
 path.

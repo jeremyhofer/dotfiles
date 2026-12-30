@@ -25,7 +25,7 @@ A suite still reads a file of the checkout by its own path (a template it pipes 
 Only the directory chezmoi lists, its `--source`, must be the copy. The copy leaves out `.git` (it is
 not listed), so a rendering that asks chezmoi for a git fact about its source is not covered.
 
-The placeholder rule is the one `land` applies to an untracked file (private_dot_local/bin/executable_land):
+The placeholder rule is the one `land` applies to an untracked file (home/private_dot_local/bin/executable_land):
 a character or block device, or an empty regular file with no write bit whose name is on the fixed
 list of the sandbox's protected names. Keep the two lists the same
 (tests/test-source-copy.py checks it).

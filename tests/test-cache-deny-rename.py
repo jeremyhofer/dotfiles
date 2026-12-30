@@ -6,7 +6,7 @@
 """Can a command get around a read-only mount by renaming a folder above it?
 
 The base's permissions.deny denies every session writes into ~/.cache/mise/python/pyenv
-(dot_claude/modify_settings.json.tmpl, DENY RULES). On Linux that is a read-only mount inside the
+(home/dot_claude/modify_settings.json.tmpl, DENY RULES). On Linux that is a read-only mount inside the
 writable mount of ~/.cache. This suite makes the same two mounts with bwrap over a scratch folder,
 renames a folder above the read-only one, and tries to write a new pyenv at the old path. It renames
 the folder directly above, then, as a separate case, the folder above that. It never touches the

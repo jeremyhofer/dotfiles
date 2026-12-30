@@ -5,7 +5,7 @@
 # ///
 """Four of the folders under ~/.cache whose content a program later runs or installs outside every sandbox, which
 the base denies every session's writes to: the permissions.deny rules in the composed user settings
-(dot_claude/modify_settings.json.tmpl), and the apply step that makes the folders
+(home/dot_claude/modify_settings.json.tmpl), and the apply step that makes the folders
 (run_after_create-sandbox-deny-dirs.sh.tmpl). pre-commit writes its folder itself, so ~/.zshenv gives a
 sandboxed command another one (dot_zshenv.tmpl).
 

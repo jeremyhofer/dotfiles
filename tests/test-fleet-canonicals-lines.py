@@ -4,7 +4,7 @@
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for the lines a seat loads: `fleet-canonicals` fills the text for the seat's role from the
-fleet record (private_dot_local/share/fleet-canonicals/seat-lines.md), adds the seat's duties file,
+fleet record (home/private_dot_local/share/fleet-canonicals/seat-lines.md), adds the seat's duties file,
 and hands claude the one file. Also `list`'s role columns, the refusals,
 and the size limit of a role's filled text.
 

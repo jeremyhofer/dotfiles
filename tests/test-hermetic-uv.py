@@ -11,7 +11,7 @@ Run: python3 tests/apply-suites.py run suite-hermetic-uv
 What is held: tests/apply-suites.py's Nx environment, which every run of the suites goes through
 (the apply, the commit gate, the landing gate), gives every suite UV_OFFLINE=1 unless the caller set
 UV_OFFLINE, whatever its value. tests/seed-uv-cache.py, the one step that may reach a registry, lists
-exactly the `uv run --script` files under tests/ and private_dot_local/bin/ (by the first line),
+exactly the `uv run --script` files under tests/ and home/private_dot_local/bin/ (by the first line),
 syncs each through uv offline first and, only where the cache lacks a package, again with UV_OFFLINE
 removed from its environment, names every file that failed and exits 1 after trying them all. That each mode of apply-suites.py hands Nx this environment, and that a
 uv-script suite failing on a cache miss gets a line naming the seed command, is held end to end in

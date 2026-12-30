@@ -4,7 +4,7 @@
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
 """Tests for an error in the check or the serving of one lifecycle request: it ends that request, and the
-runner's pass serves the ones behind it (private_dot_local/bin/executable_fleet-canonicals-queue). An error
+runner's pass serves the ones behind it (home/private_dot_local/bin/executable_fleet-canonicals-queue). An error
 in what every request shares still ends the pass, with the queue left as it was.
 
 Run: python3 tests/apply-suites.py run test-fleet-canonicals-one-bad-request.py

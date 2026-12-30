@@ -6,7 +6,7 @@
 # setup/overlay-doctor, which an apply's checks run, setup/skill-page-check, which it loads,
 # and setup/external-pins, which every apply runs.
 #
-# The checking is `python39-lint` (private_dot_local/bin/executable_python39-lint), the tool any
+# The checking is `python39-lint` (home/private_dot_local/bin/executable_python39-lint), the tool any
 # repository's hook can call; its header lists what it refuses and why, and tests/test-python39-lint.py
 # holds each check, and what this script hands over. tests/small_env.py is checked too: it starts every
 # suite. So is tests/source_dir.py, which shell suites run with the python3 on PATH. This script selects

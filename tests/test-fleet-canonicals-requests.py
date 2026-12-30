@@ -4,7 +4,7 @@
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
 """Tests for `fleet-canonicals request` and `fleet-canonicals serve-requests`, the lifecycle request
-queue, and for the session snapshot the same implementation writes (private_dot_local/bin/
+queue, and for the session snapshot the same implementation writes (home/private_dot_local/bin/
 executable_fleet-canonicals-queue, run through executable_fleet-canonicals).
 
 Run: python3 tests/apply-suites.py run suite-fleet-canonicals-requests

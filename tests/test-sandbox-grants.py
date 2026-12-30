@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""Tests for the base's sandbox grants: the rows in .chezmoidata/sandbox-grants.toml, the two
+"""Tests for the base's sandbox grants: the rows in home/.chezmoidata/sandbox-grants.toml, the two
 templates that deploy them beside the settings merge (a JSON copy and the directory-creating apply
 step), and `sandbox-grants`, which checks a machine against them.
 

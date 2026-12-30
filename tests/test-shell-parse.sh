@@ -8,7 +8,7 @@
 # runs nothing, so this is safe on any file.
 #
 # Checked: files with a `#!/bin/sh`, `#!/usr/bin/env sh` or bash shebang under setup/, tests/
-# and private_dot_local/bin/. Templates (`.tmpl`) are skipped, since their template markup is not shell.
+# and home/private_dot_local/bin/. Templates (`.tmpl`) are skipped, since their template markup is not shell.
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)

@@ -4,7 +4,7 @@
 # dependencies = []
 # ///
 """The claudeWorktrees data flag has one reader: no template other than the partial
-.chezmoitemplates/worktrunk.worktree-dir (and the config template, which declares it) reads it, so
+home/.chezmoitemplates/worktrunk.worktree-dir (and the config template, which declares it) reads it, so
 the mapping from the flag to a directory exists once. tests/test-wt-config-gen.sh holds what the
 partial renders; this search is apart from it because it reads every template in the source,
 wherever one is, so any change to the tree re-runs it.

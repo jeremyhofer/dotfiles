@@ -18,7 +18,7 @@ re-runs a run_onchange script only when its rendered text changes, so each must 
 the plist it reloads, and of the plist as RENDERED: a hash of the template source misses a change
 of data alone, such as switching miseActive on, which is the change that first left an agent stale.
 
-What is held, per agent under private_Library/LaunchAgents: exactly one loader script hashes its
+What is held, per agent under home/private_Library/LaunchAgents: exactly one loader script hashes its
 plist with includeTemplate and names its Label outside a comment. And, rendered for macOS by
 chezmoi, each loader's text changes when miseActive changes and is empty on Linux.
 """

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Test that dot_claude/tooling.md actually lists the tools this repo installs.
+# Test that home/dot_claude/tooling.md actually lists the tools this repo installs.
 #
 # WHY A TEST AND NOT A HABIT. An inventory that goes stale is worse than no inventory: a session
 # reads it, believes it, and reasons from a wrong premise instead of going and looking. That is not
@@ -7,7 +7,7 @@
 # adopted one, and an agent acting on it twice reported an installed tool as missing. A list nobody
 # checks decays the moment a tool is added, and nothing about adding a tool reminds you.
 #
-# So: every executable shipped in private_dot_local/bin must appear in the inventory, and every tool
+# So: every executable shipped in home/private_dot_local/bin must appear in the inventory, and every tool
 # the inventory names must exist. Both directions -- the second catches an entry left behind after a
 # tool is retired, which is exactly how the stale line got there.
 set -u

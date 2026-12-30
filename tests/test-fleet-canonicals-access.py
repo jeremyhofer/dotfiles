@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
-"""Tests for what `fleet-canonicals` lets a seat reach (private_dot_local/bin/executable_fleet-canonicals): the
+"""Tests for what `fleet-canonicals` lets a seat reach (home/private_dot_local/bin/executable_fleet-canonicals): the
 record's canonicalWrites and canonicalData turned into the launch's settings, and the `access` verb that
 prints, saves and compares them.
 

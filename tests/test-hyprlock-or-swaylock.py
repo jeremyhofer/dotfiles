@@ -9,7 +9,7 @@ swaylock when hyprlock ends without an unlock.
 Run: python3 tests/apply-suites.py run suite-hyprlock-or-swaylock
  or: uv run --script tests/test-hyprlock-or-swaylock.py [-k <pattern>]
 
-Every case runs the lock_cmd string of dot_config/hypr/hypridle.conf through /bin/sh, as hypridle
+Every case runs the lock_cmd string of home/dot_config/hypr/hypridle.conf through /bin/sh, as hypridle
 does, in a scratch HOME holding a copy of the script. PATH is one scratch directory of fakes
 (hyprlock, swaylock, pidof), so no real locker is started and the real `pidof` never sees one:
 the suite passes while the screen locker of the machine runs. The one look outside the fixture

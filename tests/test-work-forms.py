@@ -5,7 +5,7 @@
 # ///
 """test-work-forms.py -- the skill page `handing-over-work` and the list its tools read agree.
 
-The list is dot_config/handing-over-work/forms.json. The page names each form's parts in a bullet
+The list is home/dot_config/handing-over-work/forms.json. The page names each form's parts in a bullet
 ("- **Order**, to ...: Why, Done when, ...") and defines each part in another ("- **Why**: ..."). The
 decision form's parts are defined in the section that says how to put a decision to the human.
 A part renamed in one of the two only would have a tool refuse a text that follows the page. The

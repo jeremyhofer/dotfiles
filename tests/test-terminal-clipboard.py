@@ -5,7 +5,7 @@
 # ///
 """How a copy made inside the terminal reaches the desktop's clipboard on Wayland.
 
-Ghostty on Linux refuses copies that a program makes through it (OSC 52): dot_config/ghostty/config.tmpl
+Ghostty on Linux refuses copies that a program makes through it (OSC 52): home/dot_config/ghostty/config.tmpl
 says why. So tmux hands each copy to wl-copy itself: copy mode by `copy-command`, a program's OSC 52 by
 the `pane-set-clipboard` hook.
 

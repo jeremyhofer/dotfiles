@@ -4,7 +4,7 @@
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
 """Tests for what keeps the session snapshot honest: the limit a snapshot run puts on itself, and the
-request runner's report of a snapshot that has stopped (private_dot_local/bin/executable_fleet-canonicals-queue).
+request runner's report of a snapshot that has stopped (home/private_dot_local/bin/executable_fleet-canonicals-queue).
 
 Run: python3 tests/apply-suites.py run test-fleet-canonicals-watch.py
  or: uv run --script tests/test-fleet-canonicals-watch.py [-k <pattern>]

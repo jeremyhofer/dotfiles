@@ -1,5 +1,5 @@
 #!/usr/bin/env zsh
-# Test the chpwd leak-guard check in .chezmoitemplates/zshrc.guard-check.
+# Test the chpwd leak-guard check in home/.chezmoitemplates/zshrc.guard-check.
 #
 # WHY THIS HAS A SUITE AT ALL. It is six lines, but its failure modes are both silent and opposite:
 # never run (the guard is dark and nothing says so -- the exact defect class the guard exists for,
