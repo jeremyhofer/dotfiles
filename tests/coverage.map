@@ -150,6 +150,12 @@ slow test-apply-status.py
 # measured alone, so `nightly` may print that one measured fast. fleet-canonicals-mcp is critical, see below.
 # git-branch-gone is not: it removes finished branches, so a failure stops no commit, launch or apply.
 slow test-fleet-canonicals-mcp.py test-git-branch-gone.py
+# 91, 76 and 72 s uncached in the workstation's nightly of 2026-12-31, beside the night's other suites; 46, 32 and
+# 28 s alone at rest the same day, so `nightly` may print that one measured fast. Each was over 60 s in the runs
+# before the applies of 2026-12-30 too. The first two are critical, see below. disk-audit is not: it is a
+# read-only report, so a failure stops no commit, launch or apply.
+slow test-entry-runs-nothing.py test-guards-at-commit-msg.py
+slow test-disk-audit.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
@@ -170,6 +176,10 @@ critical test-apply-status.py
 # Declared slow on 2026-12-29, and kept before the apply, where it ran until then: it holds what a seat's launch
 # passes to `claude`, so a fault can stop that launch.
 critical test-fleet-canonicals-mcp.py
+# Declared slow on 2026-12-31, and kept before the apply, where they ran until then. The first holds
+# that a shell entering a folder runs nothing that the folder names. The second commits through the guards, so a fault
+# it finds can refuse every commit.
+critical test-entry-runs-nothing.py test-guards-at-commit-msg.py
 
 # Each asks for the reason its own header gives. Only the first three get the caller's HOME.
 # The two mise suites judge this machine's own mise setup, found from HOME, XDG_CONFIG_HOME and
