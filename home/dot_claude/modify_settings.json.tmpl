@@ -282,12 +282,19 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
+# Is there more than whitespace? A pattern, not ${live//[[:space:]]/}: on bash 3.2 (macOS's own) the time that takes
+# grows with the square of the length, over a minute for a settings file of 23,000 characters.
+case $live in
+  *[![:space:]]*) blank=0 ;;
+  *) blank=1 ;;
+esac
+
 # A live file that is there and is not JSON is merged as empty, and its denies go with it: say so.
-if [ -n "${live//[[:space:]]/}" ] && ! printf '%s' "$live" | jq . >/dev/null 2>&1; then
+if [ "$blank" = 0 ] && ! printf '%s' "$live" | jq . >/dev/null 2>&1; then
   printf 'modify_settings.json: the live settings file is not valid JSON, so its denies cannot be read and none of them is carried over\n' >&2
 fi
 
-if [ -z "${live//[[:space:]]/}" ] || ! printf '%s' "$live" | jq -e . >/dev/null 2>&1; then
+if [ "$blank" = 1 ] || ! printf '%s' "$live" | jq -e . >/dev/null 2>&1; then
   live='{}'
 fi
 

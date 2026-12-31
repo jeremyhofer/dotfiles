@@ -1065,7 +1065,28 @@ def start(rig):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
 
 
+def from_outside(rig, sig):
+    """Shell lines for a git call or a gate: have `finish` send SIG to the tool's process group, and go on
+    once it is sent. A terminal and a tool's timeout send from outside the group too. A member that signals
+    its own group is no stand-in for them: on one managed Mac such a signal reached its sender alone."""
+    return (f'echo "{sig} $PPID" > "{rig.tmp}/ask.new"; mv "{rig.tmp}/ask.new" "{rig.tmp}/ask"; i=0; '
+            f'until [ -e "{rig.tmp}/sent" ]; do i=$((i + 1)); [ $i -lt {WAIT * 50} ] || exit 9; sleep 0.02; done')
+
+
+def send_when_asked(rig, p):
+    ask = rig.tmp / "ask"
+    while not ask.exists():
+        if p.poll() is not None:
+            return
+        time.sleep(0.005)
+    sig, group = ask.read_text().split()
+    assert int(group) == p.pid
+    os.killpg(p.pid, getattr(signal, f"SIG{sig}"))
+    (rig.tmp / "sent").touch()
+
+
 def finish(rig, p):
+    send_when_asked(rig, p)
     # communicate() also waits for any git child that outlives the tool: it holds the pipe.
     rig.out = p.communicate(timeout=WAIT)[0].decode()
     return p.returncode
@@ -1097,7 +1118,7 @@ def conflicting_gate(rig):
 def test_nothing_is_lost_when_a_git_launch_is_hit(rig, n, sig, when):
     two_edits(rig)
     conflicting_gate(rig)
-    act = "kill -9 $$" if sig == "child" else f"kill -{sig} -- -$PPID"
+    act = "kill -9 $$" if sig == "child" else from_outside(rig, sig)
     run = '"$REAL" "$@"; rc=$?; ' if when == "after" else "rc=0; "
     shim_git(rig, f'''echo x >> "{rig.tmp}/launches"
 if [ "$(grep -c x "{rig.tmp}/launches")" = {n} ]; then {run}{act}; {"exit $rc" if when == "after" else ":"}; fi''')
@@ -1151,7 +1172,7 @@ def test_nothing_is_lost_when_a_signal_comes_at_a_random_moment(rig, sig):
 @pytest.mark.parametrize("sig", ["INT", "TERM", "KILL"])
 def test_a_signal_to_the_group_while_the_gate_runs(rig, sig):
     c, d = two_edits(rig)
-    rig.gate(f"kill -{sig} 0; sleep 5")
+    rig.gate(from_outside(rig, sig) + "; sleep 5")
     rc = finish(rig, start(rig))
     refs = nothing_lost(rig, rc)
     if sig == "KILL":
@@ -1174,7 +1195,7 @@ def test_the_help_commands_after_a_kill_work_from_a_subfolder(rig):
     (rig.repo / "sub" / "c.txt").write_text("another file of the same name\n")
     rig.git("add", "sub/c.txt")
     (rig.repo / "sub" / "c.txt").write_text("its own edit\n")
-    rig.gate("kill -KILL 0")
+    rig.gate(from_outside(rig, "KILL"))
     assert finish(rig, start(rig)) == -9
     [ref] = [r for r in kept(rig)]
     assert c.read_text() == TEN and s.read_text() == TEN

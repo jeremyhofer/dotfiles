@@ -7,6 +7,9 @@
 # broken. The script is a chezmoi template (it reads the base's sandbox grants from
 # home/.chezmoidata/sandbox-grants.toml), so each case runs a copy rendered by chezmoi: from this
 # repository's source, or from a small source tree with planted grant rows.
+#
+# The suite runs a second time on macOS's own bash, 3.2, where /bin/bash is that and `bash` on PATH is
+# another: a Mac without a bash of its own runs the merge there. OLD_BASH names another 3.2 to use.
 set -u
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -539,6 +542,18 @@ for t in bash cat printf; do p=$(command -v "$t") && ln -s "$p" "$nojq/$t"; done
 in='{"a":1}'
 out=$(printf '%s' "$in" | PATH="$nojq" CLAUDE_SETTINGS_FRAGMENT="$frag" "$nojq/bash" "$SCRIPT")
 [ "$out" = "$in" ] || { echo "FAIL: without jq the input must pass through byte-identical (got: $out)"; fail=1; }
+
+# G) the same suite on bash 3.2 (header). Its folder of one link goes first on PATH, so the merge, the
+# fragments and case F take that bash.
+old=${OLD_BASH:-/bin/bash}
+major() { "$1" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null; }
+if [ -z "${ON_OLD_BASH:-}" ] && [ "$(major "$old")" = 3 ] && [ "$(major bash)" != 3 ]; then
+  mkdir "$TMP/old-bash" && ln -s "$old" "$TMP/old-bash/bash" || { echo "FAIL: cannot link $old"; exit 1; }
+  ON_OLD_BASH=1 PATH="$TMP/old-bash:$PATH" sh "$HERE/test-modify-settings.sh" > "$TMP/old-bash.out" 2>&1
+  rc=$?
+  sed 's/^/bash 3.2: /' "$TMP/old-bash.out"
+  [ "$rc" -eq 0 ] || { echo "FAIL: the suite fails on $old, bash 3.2"; fail=1; }
+fi
 
 [ "$fail" -eq 0 ] && echo PASS
 exit "$fail"

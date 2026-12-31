@@ -706,6 +706,43 @@ def test_a_failing_suite_aborts_the_apply_naming_it_and_its_log(rig):
     assert "the reason it failed" in log.read_text()
 
 
+def test_the_run_before_an_apply_names_each_suite_that_ran_as_ended(rig):
+    out = rig.run("pre")
+    assert "ended:" not in out.stderr, "a suite replayed from the cache is named"
+    rig.nx_out.write_text(NX_FAIL)
+    out = rig.run("pre", NX_STUB_RC="1")
+    ended = [ln for ln in out.stderr.splitlines() if "ended:" in ln]
+    assert ended == ["dotfiles pre-apply: ended: test-good.sh", "dotfiles pre-apply: ended: test-broken.sh"]
+
+
+def test_a_suite_is_named_while_nx_still_runs(rig):
+    """A run in which the next suite hangs has named those that ended."""
+    code = """if True:
+        import importlib.util, sys, tempfile, time
+        spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        said = []
+        runner.say = lambda tag, text: said.append(text)
+        with tempfile.TemporaryFile("w+") as log:
+            log.write("> nx run suite-before:test\\n")
+            log.flush()
+            with runner.naming_ended(log):
+                log.write("> nx run suite-")
+                log.flush()
+                time.sleep(1.5)
+                log.write("one:test\\n\\nPASS\\n")
+                log.flush()
+                until = time.time() + 20
+                while not said and time.time() < until:
+                    time.sleep(0.05)
+                print(said)
+        """
+    out = subprocess.run([sys.executable, "-c", code, str(rig.src / "tests" / "apply-suites.py")],
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout == "['ended: suite-one']\n", out.stderr
+
+
 def test_an_nx_failure_with_no_suite_named_still_aborts_and_shows_why(rig):
     rig.nx_out.write_text("Error: suites plugin: tests/coverage.map:3: a line with no globs\n")
     out = rig.run("pre", NX_STUB_RC="1")

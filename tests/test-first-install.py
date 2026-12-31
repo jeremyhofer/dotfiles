@@ -522,9 +522,12 @@ def test_an_installed_layer_with_both_parts_is_told_to_apply_it(tmp_path):
 # --- .chezmoiroot -------------------------------------------------------------------------------------
 
 # What the file holds, and the folder that chezmoi reads then: "" is the top, None a path that chezmoi refuses.
+# UP_AND_BACK is such a path up to chezmoi 2.75.0. From 2.75.1 chezmoi refuses only a path that leaves the
+# checkout, and reads this one as "home". The scripts refuse any ".." on every version.
+UP_AND_BACK = "a/../home\n"
 ROOTS = [("home\n", "home"), ("  home \t\n", "home"), ("\nhome\n", "home"), ("home\r\n", "home"),
          ("home/\n", "home"), ("./home\n", "home"), (".\n", ""), ("home\nother\n", "home\nother"),
-         ("", None), ("/home\n", None), ("a/../home\n", None)]
+         ("", None), ("/home\n", None), (UP_AND_BACK, None), ("a/../../home\n", None)]
 
 
 def chezmoi_reads(tmp: Path, content: str):
@@ -548,7 +551,7 @@ def chezmoi_reads(tmp: Path, content: str):
 def test_both_scripts_read_chezmoiroot_as_chezmoi_does(tmp_path, content, folder):
     """The config template and the fragment are in that folder alone, so a script finds both only if it names it.
     Where chezmoi refuses the path, both find them at any reading of it, and must use neither."""
-    assert chezmoi_reads(tmp_path, content) == folder
+    assert chezmoi_reads(tmp_path, content) in ((None, "home") if content == UP_AND_BACK else (folder,))
     for name in ("before", "after"):
         (tmp_path / name).mkdir()
     at = folder if folder is not None else "home"

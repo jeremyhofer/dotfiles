@@ -1116,8 +1116,11 @@ def test_a_chezmoiroot_that_names_no_folder_stops_the_doctor(layer, own_base, wh
 
 # What a .chezmoiroot holds. chezmoi trims the whole file, cleans the path, and refuses an empty one, an
 # absolute one and one with "..".
+# chezmoi refuses this path up to 2.75.0, and reads it as "home" from 2.75.1, which refuses only a path that
+# leaves the checkout. The doctor and the gate refuse any ".." on every version.
+UP_AND_BACK = "a/../home\n"
 ROOT_FILES = ["home\n", "  home  \n", "\nhome\n", "home/\n", "home\nother\n", "", "  \n\n", "\thome\r\n",
-              "./home\n", "a//b/\n", ".\n", "/home\n", "a/../home\n"]
+              "./home\n", "a//b/\n", ".\n", "/home\n", UP_AND_BACK, "a/../../home\n"]
 
 
 def chezmoi_reads(layer, top):
@@ -1170,6 +1173,8 @@ def test_the_doctor_and_the_gate_name_the_folder_that_chezmoi_reads(layer, tmp_p
     (top / ".chezmoiroot").write_bytes(held.encode())
     subprocess.run(["git", "init", "-q", str(top)], env=layer.env, check=True)
     read = chezmoi_reads(layer, top)
+    if held == UP_AND_BACK and read == "home":
+        read = None
     assert (doctor_reads(layer, top), hook_reads(layer, top)) == (read, read)
 
 

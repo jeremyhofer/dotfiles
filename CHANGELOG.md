@@ -52,6 +52,23 @@ entry that names another entry "below" can mean one in an archive.
 
 Entries are newest first.
 
+## 2026-12-30 (four tests that failed on a Mac with only bash 3.2 or with chezmoi 2.75.1; nothing to do)
+
+- **The settings merge was slow on macOS's own bash, 3.2.** Its check for an empty file took over a minute for a
+  settings file of 23,000 characters. Each `chezmoi apply`, `diff` and `status` paid that. It now takes no time that shows.
+  A Mac with a newer `bash` first on `PATH` never had this. `test-modify-settings.sh` seemed to hang for the same
+  reason. Where `/bin/bash` is 3.2 and another `bash` comes first, that test now runs on both.
+- Three tests assumed something that isn't so on every Mac. The tools they test have not changed:
+  - `test-git-staged-run.py`: a signal that a process sends to its own group can reach the sender alone. The test now
+    sends it from outside the group, as a terminal does. No case lost an edit.
+  - `test-first-install.py` and `test-overlay-checks.py`: chezmoi 2.75.1 reads a `.chezmoiroot` of `a/../home` as `home`,
+    where 2.75.0 refused it. This setup's scripts still refuse any `..` there. Their message still says that chezmoi does.
+  - `test-worktree-cap.py`: the test's limit on file size could kill a program that runs before the tool.
+- The tests before an apply, and the run by hand in part 3, step 6, now print `ended: <test>` for each test as it ends.
+  A test with a stored pass isn't named. The line doesn't say if the test passed.
+- **If your catch-up stopped at part 3, step 6 on these tests:** pull, then paste the block of step 6 again. Only the
+  tests that this change touches, and those without a stored pass, run.
+
 ## 2026-12-30 (catching up where program starts are slow: the tests run by hand before the apply; nothing to do)
 
 - Each test program is killed after 900 s, and the apply is then refused. On a machine where each program start is slow,

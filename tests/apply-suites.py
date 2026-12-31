@@ -1023,6 +1023,38 @@ def profile_file(env: dict, mode: str) -> Path:
     return SRC / (env.get("NX_PROFILE") or f"{PROFILE_DIR}/profile-{mode}.json").lstrip("/")
 
 
+@contextlib.contextmanager
+def naming_ended(log):
+    """Say each suite's name on stderr as it ends, while Nx writes LOG: a long suite and a hang look the
+    same in a run that says nothing. A suite replayed from the cache is not named. Nx prints a task's
+    lines whole when the task ends, a pass or a failure, so the name says only that it ended."""
+    fd, over = log.fileno(), threading.Event()
+
+    def follow() -> None:
+        at, rest, last = os.fstat(fd).st_size, b"", False
+        while True:
+            data = os.pread(fd, 1 << 20, at)    # its own offset: Nx writes at the file's
+            at += len(data)
+            *lines, rest = (rest + data).split(b"\n")
+            for ln in lines:
+                text = ANSI.sub("", ln.decode(errors="replace")).rstrip()
+                m = TASK_START.match(text)
+                if m and not text.endswith("]"):
+                    say("pre-apply", f"ended: {suite_file(m.group(1))}")
+            if not data:
+                if last:
+                    return
+                last = over.wait(1)    # one more read after Nx has ended
+
+    thread = threading.Thread(target=follow, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        over.set()
+        thread.join(10)
+
+
 def run_nx(prefix: list, env: dict, extra: list, log, mode: str, width: int | None = None,
            job: str = "") -> int:
     nx = SRC / "node_modules" / ".bin" / "nx"
@@ -1044,7 +1076,8 @@ def run_nx(prefix: list, env: dict, extra: list, log, mode: str, width: int | No
     if own_cpu_dir:
         nenv["SUITE_CPU_DIR"] = tempfile.mkdtemp(prefix="suite-cpu-")
     try:
-        with share_claim(nenv, job, extra) as claimed:
+        with share_claim(nenv, job, extra) as claimed, \
+                naming_ended(log) if mode == "pre" else contextlib.nullcontext():
             rc = subprocess.run(cmd, env=claimed, cwd=str(SRC), stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT).returncode
         cpu = read_cpu(Path(nenv["SUITE_CPU_DIR"]))

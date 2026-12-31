@@ -753,11 +753,13 @@ def test_a_write_that_fails_loses_no_claim(w):
     write_state(w, text)
     w.limits("new-per-day=5")
 
-    def full():  # every write to a file fails
-        resource.setrlimit(resource.RLIMIT_FSIZE, (0, resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
-
-    done = subprocess.run([str(w.bin / "worktree-cap"), "c", "main"], cwd=w.repo, env=w.env,
-                          capture_output=True, text=True, timeout=60, preexec_fn=full)
+    # Every write to a file fails. The limit is set inside the tool's own Python, which ignores SIGXFSZ. A
+    # program that runs before it, as macOS's /usr/bin/python3 can, would be killed by its own first write.
+    full = ("import resource, runpy, sys; sys.argv = sys.argv[1:]; "
+            "resource.setrlimit(resource.RLIMIT_FSIZE, (0, resource.getrlimit(resource.RLIMIT_FSIZE)[1])); "
+            "runpy.run_path(sys.argv[0], run_name='__main__')")
+    done = subprocess.run(["/usr/bin/python3", "-I", "-c", full, str(w.bin / "worktree-cap"), "c", "main"],
+                          cwd=w.repo, env=w.env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "worktree-cap: " in done.stderr, done.stderr
     assert w.state().read_text() == text
 

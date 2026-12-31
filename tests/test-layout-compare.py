@@ -86,7 +86,8 @@ ALLOWED = {
     ".local/bin/suite-map": (BOTH, "ffdc8800c4f9", "its source sits one folder deeper"),
     ".local/bin/worktree-removable": (BOTH, "47de59ac5db1", PLACE),
     ".local/bin/worktrees-subvolume": (BOTH, "d4e904424750", PLACE),
-    ".local/libexec/dotfiles/apply-suites.py": (BOTH, "cebfe71f1688", "finds the files that land below home/"),
+    ".local/libexec/dotfiles/apply-suites.py":
+        (BOTH, "353d33c24e85", "finds the files that land below home/, and names each suite as it ends before an apply"),
     ".local/libexec/dotfiles/suites.cjs":
         (BOTH, "7765289b0236", "one input more, the listing of home/, and comments that name a file at its place"),
     ".local/share/dotfiles/sandbox-grants.json": (BOTH, "6aff7203a8df", PLACE),
