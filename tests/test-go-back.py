@@ -15,8 +15,10 @@ Run: python3 tests/apply-suites.py run test-go-back.py"""
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -65,9 +67,11 @@ def script(word, text):
             % (text, word, word, word))
 
 
-# The old base's check before an apply: it refuses as the old one does, and can interrupt or kill a run.
+# The old base's check before an apply: it refuses as the old one does, and can ask for an interrupt, which
+# Machine.run sends to the whole process group from outside it, as a terminal does. A member that signals its own
+# group is no stand-in for that: on one managed Mac such a signal reached its sender alone.
 PRE = """#!/bin/sh
-[ ! -e "$HOME/interrupt" ] || { kill -INT 0; sleep 5; }
+[ ! -e "$HOME/interrupt" ] || { : > "$HOME/interrupt-asked"; sleep 30; }
 if [ -e "$HOME/suites-fail" ]; then
   cat "$HOME/suites-fail" >&2
   exit 1
@@ -148,10 +152,26 @@ class Machine:
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
     def run(self, args, shims=True, cwd=None):
-        done = subprocess.run(args, env=self.env(shims), cwd=cwd or self.home, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
-                              start_new_session=True)
-        return done.returncode, done.stdout
+        with subprocess.Popen(args, env=self.env(shims), cwd=cwd or self.home, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              start_new_session=True) as p:
+            try:
+                if (self.home / "interrupt").exists():
+                    self.interrupt_when_asked(p)
+                out = p.communicate(timeout=120)[0]
+                return p.returncode, out
+            except BaseException:
+                p.kill()
+                raise
+
+    def interrupt_when_asked(self, p):
+        asked, until = self.home / "interrupt-asked", time.monotonic() + 120
+        while not asked.exists():
+            if p.poll() is not None or time.monotonic() > until:
+                return
+            time.sleep(0.01)
+        (self.home / "interrupt").unlink()    # sent once: the commands that look at the result run in peace
+        os.killpg(p.pid, signal.SIGINT)
 
     def ok(self, *args, cwd=None):
         code, out = self.run(list(args), shims=False, cwd=cwd)
@@ -565,6 +585,7 @@ def test_an_interrupt(make):
     before = m.picture()
     m.put("interrupt")
     code, out, last = m.go()
+    need((m.home / "interrupt-asked").exists(), "interrupt: the old base's check never ran, so none was sent")
     stopped_as_before(m, before, code, last, "interrupted")
 
 

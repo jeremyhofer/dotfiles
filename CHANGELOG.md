@@ -52,6 +52,12 @@ entry that names another entry "below" can mean one in an archive.
 
 Entries are newest first.
 
+## 2026-12-31 (a test of the way back that failed on one managed Mac; nothing to do)
+
+- `test-go-back.py`, 1 of 74: `test_an_interrupt` failed with "the last line does not say 'interrupted'". The test's own
+  signal reached only its sender there, as in `test-git-staged-run.py` below. The test now sends it from outside the group.
+  `setup/go-back` has not changed.
+
 ## 2026-12-30 (four tests that failed on a Mac with only bash 3.2 or with chezmoi 2.75.1; nothing to do)
 
 - **The settings merge was slow on macOS's own bash, 3.2.** Its check for an empty file took over a minute for a
