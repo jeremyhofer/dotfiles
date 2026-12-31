@@ -160,7 +160,9 @@ def test_seed_without_uv_is_a_usage_error(rig, tmp_path):
     root = seed_root(tmp_path)
     (root / "tests" / "test-a.py").write_text(UVSH)
     (rig.bin / "uv").unlink()
-    env = {"PATH": str(rig.bin), "HOME": str(tmp_path)}
+    # The seed step loads source_dir. Without the last name it reads the bytecode that a run by hand left in tests/.
+    env = {"PATH": str(rig.bin), "HOME": str(tmp_path),
+           **{k: os.environ[k] for k in ("PYTHONPYCACHEPREFIX",) if k in os.environ}}
     r = subprocess.run([sys.executable, str(SEED), "--root", str(root)], env=env,
                        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
     assert r.returncode == 2 and "uv is not installed" in r.stderr

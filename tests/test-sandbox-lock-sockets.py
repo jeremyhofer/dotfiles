@@ -296,6 +296,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from source_copy import chezmoi_source  # noqa: E402
 
 BWRAP = shutil.which("bwrap")
+# For a child that runs this file: without it the child writes source_dir's bytecode into the checkout, where a
+# later suite reads a file that Nx can't hash.
+BYTECODE = {k: os.environ[k] for k in ("PYTHONPYCACHEPREFIX",) if k in os.environ}
 needs_linux = pytest.mark.skipif(sys.platform != "linux", reason="the lock is Linux only")
 
 # A stand-in for bwrap where none can start: for the length of the command, each masked path under the
@@ -486,7 +489,7 @@ def test_a_signal_removes_the_temporary_folder(sig, tmp_path):
     scratch.mkdir()
     p = subprocess.Popen([sys.executable, __file__, "--verdict"], stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL,
-                         env={"PATH": "%s:/usr/bin:/bin" % tmp_path, "TMPDIR": str(scratch)})
+                         env={"PATH": "%s:/usr/bin:/bin" % tmp_path, "TMPDIR": str(scratch), **BYTECODE})
     try:
         for _ in range(300):
             if Path(str(fake) + ".started").exists():
@@ -502,7 +505,7 @@ def test_a_signal_removes_the_temporary_folder(sig, tmp_path):
 
 
 def test_the_help_lists_the_exit_codes():
-    p = subprocess.run([sys.executable, __file__, "--help"], env={"PATH": "/usr/bin:/bin"},
+    p = subprocess.run([sys.executable, __file__, "--help"], env={"PATH": "/usr/bin:/bin", **BYTECODE},
                        capture_output=True, text=True, timeout=60)
     said = " ".join(p.stdout.split())
     assert p.returncode == 0, p.returncode
